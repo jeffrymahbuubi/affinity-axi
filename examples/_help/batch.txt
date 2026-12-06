@@ -2,7 +2,7 @@ command: affinity-axi batch
 summary: Run a template script once per data record (JSON or CSV) over one connection
 args[1]{name,required,description}:
   template,yes,"path to the .js template; it reads ARGS (the record plus key, index, outDir, outBase)"
-flags[14]{flag,default,description}:
+flags[19]{flag,default,description}:
   --data,,"records: a .json array of objects, or a .csv with a header row (required)"
   --key,,"record field that names each record (default: the record index); made filesystem-safe, must be unique"
   --with-helpers,,append the axi* SDK helpers after the template (see: affinity-axi helpers)
@@ -11,14 +11,20 @@ flags[14]{flag,default,description}:
   --allow-blocking,,run even if the template calls close()/closeAsync() or loads /dialog.js
   --save-dir,,"folder under Desktop: after each record, save its document as <dir>/<key>.af and close it"
   --out-dir,,folder under Desktop passed as ARGS.outDir; ARGS.outBase = <outDir>/<key> (the template exports itself)
+  --export,,"after each ok record, export its document with this preset as <out-dir>/<key>.<ext> (needs --out-dir; see: affinity-axi presets)"
+  --width,,with --export: output width in px (height follows)
+  --discard,,"after each ok record, close its document without keeping it (after --export, if given); after a failed record, drop the unsaved documents that record created; not with --save-dir"
+  --on-exists,,"when a record's files exist: error (default: a .af affinity-axi did not save, or that was edited since, fails the record), skip (do not run the record when its .af and export exist), overwrite (same as --force) (error|skip|overwrite)"
   --limit,,process only the first N records
   --force,,overwrite a .af that was changed outside affinity-axi (stale manifest) or that affinity-axi never saved (no manifest)
   --continue-on-error,,keep going after a failed record (default: stop at the first failure)
+  --timing,,"add a steps cell to each row (ms per step: script, save, export, close, …) and a timing list after the summary"
   --timeout,60000,per-record script timeout in milliseconds
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --help,,show this help
-examples[2]:
+examples[3]:
   affinity-axi batch post.js --data posts.json --key slug --with-helpers --out-dir ~/Desktop/out --save-dir ~/Desktop/af
+  affinity-axi batch post.js --data posts.json --key slug --with-helpers --export PNG --out-dir ~/Desktop/out --discard
   affinity-axi batch og-card.js --data pages.csv --key slug --limit 3 --continue-on-error
 output[3]:
   batch[2]{key,status,doc,ms,note}:

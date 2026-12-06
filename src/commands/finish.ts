@@ -17,6 +17,7 @@ import type { AffinityClient } from "../mcp/types.js";
 import { exportDoc, type ExportEntry } from "./fill-export.js";
 import { DOC_CLOSE, DOC_SAVE } from "./doc.js";
 import { callJson } from "./run.js";
+import { NO_TIMER, type StepTimer } from "./timing.js";
 
 const BIN = "affinity-axi";
 const UUID_RE = /\b[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b/;
@@ -61,10 +62,10 @@ function tryDelete(path: string): boolean {
  * Drops a document without keeping it: DOC_CLOSE; when it is dirty, save a throwaway copy on the
  * Desktop, close, delete the copy. Does not check ownership (the caller does). A TransportError propagates.
  */
-export async function discardDoc(client: AffinityClient, desktop: string, uuid: string): Promise<DiscardResult> {
-  const call = async <T>(script: string, what: string): Promise<T> => {
+export async function discardDoc(client: AffinityClient, desktop: string, uuid: string, timer: StepTimer = NO_TIMER): Promise<DiscardResult> {
+  const call = async <T>(script: string, what: string, step: string): Promise<T> => {
     try {
-      return await callJson<T>(client, script, what);
+      return await timer.run(step, () => callJson<T>(client, script, what));
     } catch (err) {
       if (err instanceof TransportError || !(err instanceof AxiError)) throw err;
       throw new DiscardFailure(err.message);
@@ -72,19 +73,19 @@ export async function discardDoc(client: AffinityClient, desktop: string, uuid: 
   };
   let tmp: string | undefined;
   try {
-    const first = await call<{ status: string }>(DOC_CLOSE(uuid), "closing the document");
+    const first = await call<{ status: string }>(DOC_CLOSE(uuid), "closing the document", "discard-close");
     if (first.status === "closed") return { status: "closed" };
     if (first.status === "missing") return { status: "missing" };
     if (first.status !== "dirty") return { status: "failed", message: `the document did not close (${first.status}); check Affinity for a dialog` };
     tmp = discardPath(desktop, uuid);
     tryDelete(tmp);
-    const saved = await call<{ status: string; dirty?: boolean }>(DOC_SAVE(uuid, tmp), "saving a throwaway copy");
+    const saved = await call<{ status: string; dirty?: boolean }>(DOC_SAVE(uuid, tmp), "saving a throwaway copy", "discard-save");
     if (saved.status === "missing") return { status: "missing" };
     if (saved.dirty === true || !existsSync(tmp)) {
       const left = existsSync(tmp) ? { leftover: tmp } : {};
       return { status: "failed", message: `could not save a throwaway copy to ${shown(tmp)}; the document is still open`, ...left };
     }
-    const second = await call<{ status: string }>(DOC_CLOSE(uuid), "closing the document");
+    const second = await call<{ status: string }>(DOC_CLOSE(uuid), "closing the document", "discard-close");
     if (second.status === "closed") return tryDelete(tmp) ? { status: "discarded" } : { status: "discarded", leftover: tmp };
     return { status: "failed", message: `saved a throwaway copy but the document did not close (${second.status}); check Affinity for a dialog`, leftover: tmp };
   } catch (err) {
@@ -130,6 +131,8 @@ export interface ExportToOptions {
   width?: number;
   timeoutMs: number;
   brand?: { kit: BrandKit; ref: BrandRef };
+  /** Times the leaf steps of the export (`--timing`); absent = nothing recorded. */
+  timer?: StepTimer;
 }
 
 export interface ExportToResult {
@@ -148,10 +151,11 @@ const sizeText = (path: string): string => {
 
 /** Exports the whole document to one file; with `width`, re-exports at that width when the natural size differs. */
 export async function exportTo(client: AffinityClient, uuid: string, o: ExportToOptions): Promise<ExportToResult> {
+  const timer = o.timer ?? NO_TIMER;
   const ext = extname(o.path).slice(1);
   const key = basename(o.path, extname(o.path));
   const done = await exportDoc(
-    { client, outDir: dirname(o.path), timeoutMs: o.timeoutMs, preset: o.preset, ext, allBoards: false, brand: o.brand, budget: undefined },
+    { client, outDir: dirname(o.path), timeoutMs: o.timeoutMs, preset: o.preset, ext, allBoards: false, brand: o.brand, budget: undefined, ...(o.timer ? { timer: o.timer } : {}) },
     uuid,
     key,
   );
@@ -161,9 +165,11 @@ export async function exportTo(client: AffinityClient, uuid: string, o: ExportTo
     if (!natural) throw new AxiError(`cannot read the pixel size of ${shown(o.path)}`, "--width supports PNG, JPEG and WebP presets only");
     const want = targetSize(natural, { width: o.width });
     if (want.width !== natural.width || want.height !== natural.height) {
-      await callJson<{ exported: string }>(client, EXPORT_AREA(uuid, o.preset, o.path, null, want), `export of ${basename(o.path)} at ${want.width} px`, { timeoutMs: o.timeoutMs });
+      await timer.run("export-resize", () =>
+        callJson<{ exported: string }>(client, EXPORT_AREA(uuid, o.preset, o.path, null, want), `export of ${basename(o.path)} at ${want.width} px`, { timeoutMs: o.timeoutMs }),
+      );
       if (!existsSync(o.path)) throw new AxiError(`export reported success but ${shown(o.path)} was not written`, "check the folder and preset");
-      const outcome: MetaOutcome = finalizeFile(o.path, { credit: o.brand?.kit.credit });
+      const outcome: MetaOutcome = timer.runSync("meta", () => finalizeFile(o.path, { credit: o.brand?.kit.credit }));
       metaNote = metadataNote([outcome]);
     }
   }

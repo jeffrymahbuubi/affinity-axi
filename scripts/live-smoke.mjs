@@ -145,6 +145,9 @@ function suite(round) {
       return r.code === 1 && r.out.includes("close() at line 2");
     }),
   );
+  S("blocking guard ignores comments and strings", () =>
+    withTempScript("// d.close()\nconst s = 'x.close()';\nconsole.log(s.length);\n", (file) => cli("run", file).code === 0),
+  );
 
   S("no documents left behind", () => {
     const r = cli();

@@ -29,15 +29,17 @@ import { AxiError, UsageError } from "../output/errors.js";
 import { helpBlock } from "../output/suggest.js";
 import { emitList, listHeader, listRow, print } from "../output/toon.js";
 import type { ConnectFn } from "../mcp/types.js";
+import { NO_TIMER, RecordTimer, summarise, timingBlock, TIMING_FLAG, withSteps } from "./timing.js";
 import { DOC_CLOSE, DOC_SAVE } from "./doc.js";
 import { callJson, listDocs, logRun, replayFlags, runDocuments } from "./run.js";
 import { BATCH_RESERVED, deriveKeys, keyRenames, loadRecords, reservedFields, type DataRecord } from "./batch-data.js";
 import { FatalRecord } from "./fill-parts.js";
+import { enterRun } from "./recover.js";
 import { checkExportTarget, exportTo, reportedUuid, requirePreset } from "./finish.js";
 import { recordExports, type ExportCtx } from "./fill-export.js";
 import { extFor } from "../affinity/fill-script.js";
 import {
-  cleanOutDir, discardOrFatal, exportPath, filesExist, handleStrays, joinNotes, leftoverNote, logGenerative, oneLine, ownIfNew, ROW_FIELDS, strayDocs,
+  cleanOutDir, discardOrFatal, exportPath, filesExist, handleStrays, joinNotes, leftoverNote, logGenerative, oneLine, ownIfNew, recoverRecord, ROW_FIELDS, strayDocs,
   type Cleaned, type Ctx, type Row,
 } from "./batch-parts.js";
 
@@ -61,13 +63,12 @@ async function docScript<T>(c: Ctx, script: string, what: string): Promise<T> {
 
 async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Promise<Row> {
   const started = Date.now();
-  const row = (status: Row["status"], doc: string | undefined, note: string): Row => ({
-    key,
-    status,
-    doc: doc ? doc.slice(0, 8) : "",
-    ms: Date.now() - started,
-    note: oneLine(note),
-  });
+  const t = new RecordTimer();
+  c.timer = t;
+  const row = (status: Row["status"], doc: string | undefined, note: string): Row => {
+    const ms = Date.now() - started;
+    return { key, status, doc: doc ? doc.slice(0, 8) : "", ms, note: oneLine(note), timer: t, ...(c.timing ? { steps: t.cell(ms) } : {}) };
+  };
 
   const outBase = c.outDir === undefined ? undefined : join(c.outDir, key);
   const args = { ...rec, key, index, outDir: c.outDir, outBase };
@@ -91,7 +92,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
 
   let result;
   try {
-    result = await c.client.callTool("execute_script", { script }, { timeoutMs: c.timeoutMs });
+    result = await t.run("script", () => c.client.callTool("execute_script", { script }, { timeoutMs: c.timeoutMs }));
   } catch (err) {
     // The call may have reached Canva AI before failing: log it anyway.
     if (c.hits.length > 0) logGenerative(c, args, "error", "", undefined);
@@ -104,7 +105,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
   let uuid = findDocUuid(text);
   let current: string | undefined;
   // The listing also gives saved paths for the run log, so it is read whenever the output names no document.
-  const listing = uuid ? null : await listDocs(c.client);
+  const listing = uuid ? null : await t.run("list", () => listDocs(c.client));
   if (!uuid && (c.hits.length > 0 || (needsDoc(c) && outcome.kind === "ok"))) {
     current = listing?.current?.toUpperCase();
     uuid = current;
@@ -116,7 +117,8 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     for (const d of listing?.documents ?? []) c.known.add(d.uuid.toUpperCase());
   }
   if (c.outDir !== undefined) {
-    const done = cleanOutDir(c.outDir, started, c.credit, c.cleaned.seen);
+    const outDir = c.outDir;
+    const done = t.runSync("clean", () => cleanOutDir(outDir, started, c.credit, c.cleaned.seen));
     c.cleaned.n += done.filter((o) => o.kind !== null && o.error === undefined).length;
     const meta = metadataNote(done);
     if (meta !== null) notes.push(`metadata: ${meta}`);
@@ -128,7 +130,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
 
   if (outcome.kind !== "ok") {
     // A failed record may have left a document open: diff the listing against what was open before.
-    const strays = strayDocs(c.known, listing ?? (await listDocs(c.client)), uuid);
+    const strays = strayDocs(c.known, listing ?? (await t.run("list", () => listDocs(c.client))), uuid);
     notes.push(...(await handleStrays(c, strays)));
     if (!uuid && strays.length === 1) uuid = strays[0]!.uuid;
   }
@@ -152,6 +154,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     const todo = c.saveDir !== undefined ? "saved or closed" : "exported or discarded";
     return row("failed", undefined, joinNotes([`no document UUID in the output, so it cannot be ${todo}; log JSON.stringify({uuid: String(doc.sessionUuid)})`, ...notes]));
   }
+  const docId = uuid;
   const left = (r: Row): Row => {
     c.leftOpen.push(uuid!);
     ownIfNew(c, uuid);
@@ -167,13 +170,13 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
       c.refused.push({ key, path });
       return left(row("failed", uuid, joinNotes([`${verdict.message} (--force to replace); left open`, ...notes])));
     }
-    const saved = await docScript<{ status: string; dirty?: boolean }>(c, DOC_SAVE(uuid, path), "saving the document");
+    const saved = await t.run("save", () => docScript<{ status: string; dirty?: boolean }>(c, DOC_SAVE(docId, path), "saving the document"));
     if (saved.status === "missing") return row("failed", uuid, joinNotes(["document not found to save (the template may have closed it)", ...notes]));
     if (saved.dirty === true) return left(row("failed", uuid, joinNotes([`still dirty after save; left open (${shown(path)})`, ...notes])));
     if (!existsSync(path)) return left(row("failed", uuid, joinNotes([`save reported success but ${shown(path)} was not written; left open`, ...notes])));
     try {
       // The same writer as `doc save`: hash, folded history, madeBy. A null inventory skips the extra script.
-      recordSave(path, uuid, null, process.cwd(), { forced: verdict.forced });
+      t.runSync("manifest", () => recordSave(path, docId, null, process.cwd(), { forced: verdict.forced }));
     } catch (err) {
       notes.push(`manifest NOT WRITTEN (${err instanceof Error ? err.message : String(err)})`);
     }
@@ -182,12 +185,12 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
   if (c.exportTo !== undefined) {
     const path = exportPath(c, key);
     try {
-      const done = await exportTo(c.client, uuid, { preset: c.exportTo.preset, path, timeoutMs: c.timeoutMs, ...(c.exportTo.width !== undefined ? { width: c.exportTo.width } : {}), ...(c.brand ? { brand: c.brand } : {}) });
+      const done = await exportTo(c.client, uuid, { preset: c.exportTo.preset, path, timeoutMs: c.timeoutMs, timer: t, ...(c.exportTo.width !== undefined ? { width: c.exportTo.width } : {}), ...(c.brand ? { brand: c.brand } : {}) });
       c.exported++;
       c.cleaned.seen.set(path, statSync(path).mtimeMs);
       notes.push(done.note);
       if (done.metaNote !== null) notes.push(`metadata: ${done.metaNote}`);
-      if (afPath !== undefined) recordExports(exportCtx(c), afPath, [done.entry]);
+      if (afPath !== undefined) t.runSync("record", () => recordExports(exportCtx(c), afPath!, [done.entry]));
     } catch (err) {
       if (!(err instanceof AxiError)) throw err;
       const where = afPath !== undefined ? `saved ${shown(afPath)}; ` : "";
@@ -210,7 +213,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     ownIfNew(c, uuid);
     return row("ok", uuid, joinNotes(notes));
   }
-  const closed = await docScript<{ status: string }>(c, DOC_CLOSE(uuid), "closing the document");
+  const closed = await t.run("close", () => docScript<{ status: string }>(c, DOC_CLOSE(docId), "closing the document"));
   if (closed.status === "still-open") throw new FatalRecord(`document ${uuid} is still open after close; check Affinity for a dialog`);
   if (closed.status !== "closed") {
     ownIfNew(c, uuid);
@@ -223,7 +226,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
 /** True when an ok record's document is saved, exported or discarded, so its uuid must be known. */
 const needsDoc = (c: Ctx): boolean => c.saveDir !== undefined || c.exportTo !== undefined || c.discard;
 
-const exportCtx = (c: Ctx): ExportCtx => ({ client: c.client, outDir: c.outDir ?? "", timeoutMs: c.timeoutMs, preset: c.exportTo?.preset, ext: c.exportTo?.ext, allBoards: false, brand: c.brand, budget: undefined });
+const exportCtx = (c: Ctx): ExportCtx => ({ client: c.client, outDir: c.outDir ?? "", timeoutMs: c.timeoutMs, preset: c.exportTo?.preset, ext: c.exportTo?.ext, allBoards: false, brand: c.brand, budget: undefined, timer: c.timer });
 
 export function make(connect: ConnectFn): CommandModule {
   return {
@@ -247,6 +250,7 @@ export function make(connect: ConnectFn): CommandModule {
         { name: "limit", type: "string", description: "process only the first N records" },
         FORCE_FLAG,
         { name: "continue-on-error", type: "boolean", description: "keep going after a failed record (default: stop at the first failure)" },
+        TIMING_FLAG,
         { name: "timeout", type: "string", default: String(DEFAULT_TIMEOUT_MS), description: "per-record script timeout in milliseconds" },
         { name: "url", type: "string", description: "Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)" },
       ],
@@ -308,11 +312,13 @@ export function make(connect: ConnectFn): CommandModule {
       const keys = deriveKeys(records, keyField);
       const url = typeof parsed.flags["url"] === "string" ? parsed.flags["url"] : undefined;
       const started = Date.now();
+      const timing = parsed.flags["timing"] === true;
+      const fields = timing ? withSteps(ROW_FIELDS) : ROW_FIELDS;
 
       if (records.length === 0) {
         print(
           [
-            emitList("batch", [], ROW_FIELDS),
+            emitList("batch", [], fields),
             `summary: ok=0 failed=0 skipped=0 ms=0 (no records in ${shown(dataFile)}; nothing was run)`,
           ].join("\n"),
         );
@@ -329,12 +335,13 @@ export function make(connect: ConnectFn): CommandModule {
       if (exportPreset !== undefined) checkExportTarget(exportPreset, join(outDir!, `x.${exportExt ?? "png"}`), width);
 
       const client = await connect({ url });
+      const leave = enterRun();
       const rows: Row[] = [];
       const refused: Ctx["refused"] = [];
       const cleaned: Cleaned = { n: 0, seen: new Map() };
       const leftOpen: string[] = [];
       const leftClean = new Set<string>();
-      let counts: Pick<Ctx, "exported" | "discarded"> = { exported: 0, discarded: 0 };
+      let counts: Pick<Ctx, "exported" | "discarded" | "recovery" | "recoveryHelps"> = { exported: 0, discarded: 0 };
       try {
         let desktop: string | undefined;
         if (outDir !== undefined || saveDir !== undefined || discard) {
@@ -353,17 +360,17 @@ export function make(connect: ConnectFn): CommandModule {
         const force = parsed.flags["force"] === true || onExistsFlag === "overwrite";
         const ctx: Ctx = {
           client, flags: [...replayFlags(parsed), ...(force ? ["--force"] : [])], force, source, hits, file, helpers: parsed.flags["with-helpers"] === true, timeoutMs, outDir, saveDir, brand, refused, credit, cleaned, known, leftOpen, leftClean,
-          preexisting: new Set(known), desktop, discard, skipExisting: onExistsFlag === "skip", exported: 0, discarded: 0,
+          preexisting: new Set(known), desktop, discard, skipExisting: onExistsFlag === "skip", exported: 0, discarded: 0, timing, timer: NO_TIMER,
           exportTo: exportPreset === undefined ? undefined : { preset: exportPreset, ext: exportExt!, width },
         };
         counts = ctx;
         const keepGoing = parsed.flags["continue-on-error"] === true;
         let stopped: string | undefined;
         // The table streams: the header now, each row as its record finishes (skipped rows too).
-        print(listHeader("batch", records.length, ROW_FIELDS));
+        print(listHeader("batch", records.length, fields));
         const push = (row: Row): void => {
           rows.push(row);
-          print(listRow(row as unknown as Record<string, unknown>, ROW_FIELDS));
+          print(listRow(row as unknown as Record<string, unknown>, fields));
         };
         for (let i = 0; i < records.length; i++) {
           const key = keys[i]!;
@@ -380,13 +387,15 @@ export function make(connect: ConnectFn): CommandModule {
             r = await runOne(ctx, records[i]!, key, i);
           } catch (err) {
             if (!(err instanceof FatalRecord)) throw err;
-            r = { key, status: "failed", doc: "", ms: 0, note: oneLine(err.message) };
+            const extra = await recoverRecord(ctx, connect, url, err);
+            r = { key, status: "failed", doc: "", ms: 0, note: oneLine(joinNotes([err.message, ...extra])) };
             stopped = `not run: stopped after a fatal error at '${key}'`;
           }
           push(r);
           if (r.status === "failed" && stopped === undefined && !keepGoing) stopped = `not run: stopped after failure at '${key}'`;
         }
       } finally {
+        leave();
         client.close();
       }
 
@@ -399,6 +408,11 @@ export function make(connect: ConnectFn): CommandModule {
       if (outDir !== undefined) out.push(`cleaned: ${cleaned.n}`);
       if (exportPreset !== undefined) out.push(`exported: ${counts.exported}`);
       if (discard) out.push(`discarded: ${counts.discarded}`);
+      if (counts.recovery) out.push(counts.recovery);
+      if (timing) {
+        const block = timingBlock(summarise(rows.filter((r) => r.status === "ok" && r.timer).map((r) => ({ totalMs: r.ms, timer: r.timer! }))));
+        if (block !== "") out.push(block);
+      }
       const open = [...new Set(leftOpen)];
       if (open.length > 0) out.push(`leftOpen: ${open.join(" ")}`);
       const reserved = reservedFields(records);
@@ -420,6 +434,7 @@ export function make(connect: ConnectFn): CommandModule {
         else helps.push(`${BIN} doc save ${id} <path-under-Desktop>.af   # left open with unsaved changes`, `${BIN} doc close ${id}   # after the save, or close it in Affinity with Don't Save`);
       }
       if (open.length > 3) helps.push(`${BIN}   # home view: lists the other ${open.length - 3} left-open documents`);
+      helps.push(...(counts.recoveryHelps ?? []));
       if (open.length > 0) helps.push(`${BIN} doc close --mine --discard   # or drop every unsaved document affinity-axi created from this folder`);
       if (refused.length > 0) {
         const names = refused.slice(0, 5).map((r) => `${r.key}.af`).join(", ") + (refused.length > 5 ? ", ..." : "");

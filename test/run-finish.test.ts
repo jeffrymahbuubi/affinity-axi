@@ -5,12 +5,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { make as makeRun } from "../src/commands/run.js";
 import { readManifest } from "../src/affinity/manifest.js";
 import { readOwned } from "../src/affinity/owned.js";
 import { imageSize } from "../src/affinity/export-area.js";
 import { TransportError } from "../src/mcp/client.js";
+import { fastRecovery } from "./helpers/recover-fast.js";
 import type { ConnectFn } from "../src/mcp/types.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
 import { FIXTURE_APP, FIXTURE_PRESETS } from "./fake-mcp/fixtures.js";
@@ -307,8 +308,11 @@ describe("run finish: failed scripts", () => {
     expect(readOwned().has(N1.uuid)).toBe(true);
   });
 
-  it("a timed-out call with --discard sends no save or close script", async () => {
-    listings([], [N1]);
+  it("a timed-out call with --discard reconnects and drops the document the run created, not the old one", async () => {
+    const restore = fastRecovery();
+    onTestFinished(restore);
+    listings([OLD], [OLD, N1]);
+    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: N1.uuid }));
     const timingOut: ConnectFn = async (o) => {
       const c = await fakeConnect()(o);
       const orig = c.callTool.bind(c);
@@ -317,7 +321,34 @@ describe("run finish: failed scripts", () => {
     };
     const r = await runCommand(makeRun(timingOut), [script("/* SLOW_SCRIPT */\n"), "--discard"]);
     expect(r.code).toBe(1);
-    expect(count("affinity-axi:doc-save") + count("affinity-axi:doc-close")).toBe(0);
+    expect(r.stdout).toContain("recovery: reconnected to Affinity after the failed call");
+    expect(r.stdout).toContain("discarded: AAAAAAAA   # created by the failed run");
+    expect(r.stdout).toContain("error:");
+    expect(count("affinity-axi:doc-close")).toBe(1);
+    expect(scripts().filter((x) => x.includes("affinity-axi:doc-close")).every((x) => !x.includes(OLD.uuid))).toBe(true);
+  });
+
+  it("with another affinity-axi run active, a failed script that returned drops nothing and lists the candidate", async () => {
+    listings([OLD], [OLD, N1]);
+    const dir = join(process.env["AFFINITY_AXI_HOME"]!, "active");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${process.ppid}.json`), "{}");
+    const r = await exec([failing(), "--discard"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("discarded: none");
+    expect(r.stdout).toContain("another affinity-axi run is active");
+    expect(r.stdout).toContain("leftOpen[1]{uuid,title,dirty}:");
+    expect(r.stdout).toContain("AAAAAAAA-BBBB");
+    expect(count("affinity-axi:doc-close") + count("affinity-axi:doc-save")).toBe(0);
+    expect(readOwned().size).toBe(0);
+  });
+
+  it("the active mark of the run itself does not block its own discard", async () => {
+    listings([], [N1]);
+    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: N1.uuid }));
+    const r = await exec([failing(), "--discard"]);
+    expect(r.stdout).toContain("discarded: AAAAAAAA   # created by the failed run");
+    expect(existsSync(join(process.env["AFFINITY_AXI_HOME"]!, "active", `${process.pid}.json`))).toBe(false);
   });
 });
 

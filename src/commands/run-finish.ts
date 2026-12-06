@@ -21,6 +21,8 @@ import { recordExports } from "./fill-export.js";
 import { checkExportTarget, discardDoc, exportTo, reportedUuid, requirePreset, type DiscardResult } from "./finish.js";
 import { callJson, type DocListing } from "./run.js";
 import { runDocHelp } from "./run-parts.js";
+import { othersActive } from "./recover.js";
+import { FatalRecord } from "./fill-parts.js";
 
 const BIN = "affinity-axi";
 const id8 = (uuid: string): string => uuid.slice(0, 8).toUpperCase();
@@ -118,6 +120,8 @@ export interface FinishResult {
   gone: string[];
   /** Documents of a failed run that are still open (set by the failed path only). */
   remaining?: DocListing["documents"];
+  /** The discard was skipped because another affinity-axi run is active: the candidates must not be marked owned. */
+  guarded?: boolean;
 }
 
 export interface FinishCtx {
@@ -195,6 +199,8 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
         r = await exportTo(client, uuid, { preset: f.preset, path: f.out, ...(f.width !== undefined ? { width: f.width } : {}), timeoutMs: ctx.timeoutMs, ...(ctx.brand ? { brand: ctx.brand } : {}) });
       } catch (err) {
         if (err instanceof TransportError) throw err;
+        // exportDoc turns a rejected call (timeout, lost connection) into a FatalRecord: keep it a transport failure so run recovers.
+        if (err instanceof FatalRecord) throw new TransportError(err.message);
         throw new StepFailure(step, err instanceof Error ? err.message : String(err));
       }
       lines.push(emitKV([["exported", shown(r.path)]]));
@@ -248,6 +254,11 @@ export async function finishFailed(client: AffinityClient, f: FinishFlags, ctx: 
   const gone: string[] = [];
   if (!f.discard || !ctx.listingsRead) return { lines, helps: null, failed: false, gone, remaining: ctx.opened };
   const targets = ctx.opened.filter((d) => d.path === "");
+  // Another affinity-axi run may own a new unsaved document: drop nothing, name the candidates.
+  if (targets.length > 0 && othersActive()) {
+    lines.push("discarded: none", "finish: skipped discard: another affinity-axi run is active, so its documents cannot be told from this run's");
+    return { lines, helps: null, failed: false, gone, remaining: ctx.opened, guarded: true };
+  }
   const failures: string[] = [];
   const dropped: string[] = [];
   const helps: string[] = [];

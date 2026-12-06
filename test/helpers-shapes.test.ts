@@ -20,10 +20,11 @@ describe("SHAPES_SOURCE", () => {
     expect(() => new Script(HELPERS_SOURCE + SHAPES_SOURCE)).not.toThrow();
   });
 
-  it("passes the blocking and AI guards and never closes anything", () => {
+  it("passes the blocking and AI guards and closes only through one builder close", () => {
     expect(scanForBlocking(SHAPES_SOURCE)).toEqual([]);
     expect(scanForAi(SHAPES_SOURCE)).toEqual([]);
-    expect(SHAPES_SOURCE).not.toMatch(/close\s*\(|closeAsync|dialog\.js/);
+    expect(SHAPES_SOURCE).not.toMatch(/closeAsync|dialog\.js/);
+    expect(SHAPES_SOURCE.match(/\.close\s*\(/g) ?? []).toHaveLength(1);
   });
 
   it("has no backtick, dollar-brace or backslash (it lives in a String.raw block)", () => {
@@ -99,6 +100,7 @@ function load() {
     beginXY(x: number, y: number) { this.calls.push(["begin", x, y]); return this; }
     lineToXY(x: number, y: number) { this.calls.push(["line", x, y]); return this; }
     addBezierXY(...a: number[]) { this.calls.push(["bezier", ...a]); return this; }
+    close() { this.calls.push(["close"]); return this; }
     createCurve() { return { builder: this }; }
   }
   const PolyCurve = { create: () => ({ curves: [] as any[], addCurve(c: any) { this.curves.push(c); } }) };
@@ -156,11 +158,11 @@ const build = (b: any) => b.curves[0].builder.calls;
 describe("axiPolygon", () => {
   const tri: any[] = [[0, 0], { x: 100, y: 0 }, [50, 80]];
 
-  it("walks points given as arrays and objects in order and ends with a line back to the start", () => {
+  it("walks points given as arrays and objects in order and ends with close", () => {
     const { h, ctx } = load();
     const n = h.axiPolygon(ctx.doc, tri, { fill: "#112233", name: "tri" });
     const def = ctx.events[0].add;
-    expect(build(def.args[0])).toEqual([["begin", 0, 0], ["line", 100, 0], ["line", 50, 80], ["line", 0, 0]]);
+    expect(build(def.args[0])).toEqual([["begin", 0, 0], ["line", 100, 0], ["line", 50, 80], ["close"]]);
     expect(n.userDescription).toBe("tri");
     expect(n).toBe(ctx.nodes[0]);
   });
@@ -210,6 +212,12 @@ describe("axiPath", () => {
     h.axiPath(ctx.doc, [["M", 0, 0], ["C", 0, 100, 100, 100, 100, 0], ["L", 50, -20], ["Z"]], { fill: "#abc", name: "p" });
     expect(build(ctx.events[0].add.args[0])).toEqual([["begin", 0, 0], ["bezier", 0, 100, 100, 100, 100, 0], ["line", 50, -20], ["line", 0, 0]]);
     expect(ctx.nodes[0]!.userDescription).toBe("p");
+  });
+
+  it("closes a final Z with a line back to the start, never a builder close", () => {
+    const { h, ctx } = load();
+    h.axiPath(ctx.doc, [["M", 0, 0], ["L", 10, 0], ["L", 10, 10], ["Z"]], { stroke: "#000" });
+    expect(build(ctx.events[0].add.args[0])).toEqual([["begin", 0, 0], ["line", 10, 0], ["line", 10, 10], ["line", 0, 0]]);
   });
 
   it("adds no line for Z when the pen is already at the start", () => {

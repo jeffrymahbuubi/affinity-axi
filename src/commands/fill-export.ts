@@ -17,6 +17,7 @@ import { AxiError } from "../output/errors.js";
 import type { AffinityClient } from "../mcp/types.js";
 import { callJson } from "./run.js";
 import { FatalRecord } from "./fill-parts.js";
+import { NO_TIMER, type StepTimer } from "./timing.js";
 
 /** What the export of one record needs from the run context. */
 export interface ExportCtx {
@@ -29,6 +30,8 @@ export interface ExportCtx {
   brand: { kit: BrandKit; ref: BrandRef } | undefined;
   /** `--max-kb`: the budget in KB and bytes and the steps to try (set once the live preset list is known). */
   budget: { kb: number; bytes: number; steps: Step[] } | undefined;
+  /** Times the leaf steps of the export (`--timing`); absent = nothing recorded. */
+  timer?: StepTimer;
 }
 
 /** One exported file for the record's manifest. */
@@ -56,6 +59,7 @@ const kbOf = (bytes: number): string => (bytes / 1024).toFixed(1);
 /** Exports the open document: the whole document, or one file per artboard. Returns the files written. */
 export async function exportDoc(c: ExportCtx, uuid: string, key: string): Promise<ExportResult> {
   const preset = c.preset!;
+  const timer = c.timer ?? NO_TIMER;
   const run = async (script: string, what: string): Promise<void> => {
     let result;
     try {
@@ -76,7 +80,9 @@ export async function exportDoc(c: ExportCtx, uuid: string, key: string): Promis
   } else {
     let listed: { artboards: Array<{ index: number; name: string }> };
     try {
-      listed = await callJson<{ artboards: Array<{ index: number; name: string }> }>(c.client, LIST_ARTBOARDS(uuid, 0), "listing artboards", { timeoutMs: c.timeoutMs });
+      listed = await timer.run("list-boards", () =>
+        callJson<{ artboards: Array<{ index: number; name: string }> }>(c.client, LIST_ARTBOARDS(uuid, 0), "listing artboards", { timeoutMs: c.timeoutMs }),
+      );
     } catch (err) {
       throw new FatalRecord(err instanceof Error ? err.message : String(err), uuid);
     }
@@ -95,10 +101,10 @@ export async function exportDoc(c: ExportCtx, uuid: string, key: string): Promis
   const missed: string[] = [];
   for (const t of targets) {
     const what = `export of ${basename(t.path)} failed`;
-    await run(t.area === null ? EXPORT(uuid, preset, t.path) : EXPORT_AREA(uuid, preset, t.path, t.area, null), what);
+    await timer.run("export", () => run(t.area === null ? EXPORT(uuid, preset, t.path) : EXPORT_AREA(uuid, preset, t.path, t.area, null), what));
     written(t.path);
     if (!budget) {
-      outcomes.push(finalizeFile(t.path, { credit: c.brand?.kit.credit }));
+      outcomes.push(timer.runSync("meta", () => finalizeFile(t.path, { credit: c.brand?.kit.credit })));
       entries.push({ path: t.path, preset, size: "" });
       continue;
     }
@@ -108,10 +114,10 @@ export async function exportDoc(c: ExportCtx, uuid: string, key: string): Promis
     let outcome: MetaOutcome | undefined;
     const fitted = await fitBudget(budget.steps, budget.bytes, async (s) => {
       if (s !== budget.steps[0]) {
-        await run(EXPORT_AREA(uuid, s.preset, t.path, t.area, s.scale === 1 ? null : scaledDim(natural, s.scale)), what);
+        await timer.run("export-step", () => run(EXPORT_AREA(uuid, s.preset, t.path, t.area, s.scale === 1 ? null : scaledDim(natural, s.scale)), what));
         written(t.path);
       }
-      outcome = finalizeFile(t.path, { credit: c.brand?.kit.credit }); // the metadata pass first, so the verdict measures the final file
+      outcome = timer.runSync("meta", () => finalizeFile(t.path, { credit: c.brand?.kit.credit })); // the metadata pass first, so the verdict measures the final file
       const buf = readFileSync(t.path);
       const dim = imageSize(buf);
       return { bytes: buf.length, size: dim ? `${dim.width}x${dim.height}` : "" };

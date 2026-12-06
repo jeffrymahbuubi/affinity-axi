@@ -10,9 +10,11 @@ import { appendProvenance, extractUuids, sha256 } from "../affinity/provenance.j
 import type { BrandRef } from "../affinity/manifest-types.js";
 import { shown } from "../affinity/paths.js";
 import { TransportError } from "../mcp/client.js";
-import type { AffinityClient, AiHit } from "../mcp/types.js";
+import type { AffinityClient, AiHit, ConnectFn } from "../mcp/types.js";
 import { discardDoc } from "./finish.js";
+import type { RecordTimer, StepTimer } from "./timing.js";
 import { FatalRecord } from "./fill-parts.js";
+import { DEAD_HELPS, othersActive, recoverDiscard, recoveryNotes } from "./recover.js";
 import type { DocListing } from "./run.js";
 
 const NOTE_LIMIT = 200;
@@ -23,6 +25,8 @@ export interface Row {
   doc: string;
   ms: number;
   note: string;
+  steps?: string; // the --timing cell
+  timer?: RecordTimer; // never printed: listRow prints only the listed fields
 }
 
 export const ROW_FIELDS = ["key", "status", "doc", "ms", "note"];
@@ -85,6 +89,10 @@ export interface Ctx {
   skipExisting: boolean; // --on-exists skip
   exported: number;
   discarded: number;
+  timing: boolean; // --timing: print the steps cell and the timing list
+  timer: StepTimer; // the current record's timer
+  recovery?: string; // the status line of a recovery that did not finish (not "done")
+  recoveryHelps?: string[]; // the help lines that go with it
 }
 
 const RASTER_EXT = /\.(png|jpe?g|webp)$/i;
@@ -144,7 +152,7 @@ export function exportPath(c: Ctx, key: string): string {
 /** `discardDoc` with a transport failure turned into a fatal record (the state is unknown). */
 export async function discardOrFatal(c: Ctx, uuid: string): ReturnType<typeof discardDoc> {
   try {
-    return await discardDoc(c.client, c.desktop!, uuid);
+    return await discardDoc(c.client, c.desktop!, uuid, c.timer);
   } catch (err) {
     if (err instanceof TransportError || err instanceof Error) throw new FatalRecord(err.message, uuid);
     throw err;
@@ -162,9 +170,12 @@ export async function handleStrays(c: Ctx, strays: DocListing["documents"]): Pro
   const notes: string[] = [];
   const dropped: string[] = [];
   const failures: string[] = [];
+  // Another affinity-axi run may own a new unsaved document: drop nothing, name the candidates.
+  const guarded = c.discard && strays.some((d) => d.path === "" && !c.preexisting.has(d.uuid.toUpperCase())) && othersActive();
+  if (guarded) failures.push("discard skipped: another affinity-axi run is active, so its documents cannot be told from this record's");
   for (const d of strays) {
     c.known.add(d.uuid.toUpperCase());
-    const eligible = c.discard && d.path === "" && !c.preexisting.has(d.uuid.toUpperCase());
+    const eligible = c.discard && !guarded && d.path === "" && !c.preexisting.has(d.uuid.toUpperCase());
     if (eligible) {
       const res = await discardOrFatal(c, d.uuid);
       if (res.status !== "failed") {
@@ -177,9 +188,39 @@ export async function handleStrays(c: Ctx, strays: DocListing["documents"]): Pro
     }
     c.leftOpen.push(d.uuid);
     if (!d.dirty) c.leftClean.add(d.uuid);
-    ownIfNew(c, d.uuid);
+    if (!guarded) ownIfNew(c, d.uuid);
     notes.push(leftOpenNote(d));
   }
   if (dropped.length > 0) notes.unshift(`discarded after failure: ${dropped.join(" ")}`);
   return [...notes, ...failures];
+}
+
+/**
+ * After a fatal record (the call threw, or the state is unknown): with --discard, reconnect and drop the unsaved
+ * documents the record created. Returns the row note parts; `[]` without --discard. Never throws.
+ */
+export async function recoverRecord(c: Ctx, connect: ConnectFn, url: string | undefined, err: FatalRecord): Promise<string[]> {
+  if (!c.discard || c.desktop === undefined) return [];
+  const uuid = err.uuid?.toUpperCase();
+  const r = await recoverDiscard({
+    connect,
+    url,
+    known: c.known,
+    also: uuid !== undefined && !c.preexisting.has(uuid) ? [uuid] : [],
+    desktop: c.desktop,
+    by: "batch",
+    quietMs: c.timeoutMs,
+  });
+  c.discarded += r.discarded.length;
+  for (const u of r.discarded) c.known.add(u);
+  for (const d of r.remaining) {
+    c.leftOpen.push(d.uuid);
+    if (!d.dirty) c.leftClean.add(d.uuid);
+    c.known.add(d.uuid.toUpperCase());
+  }
+  if (r.status !== "done") {
+    c.recovery = `recovery: ${recoveryNotes(r).pop() ?? r.status}`;
+    if (r.status === "busy" || r.status === "unreachable") c.recoveryHelps = [...DEAD_HELPS];
+  }
+  return recoveryNotes(r);
 }

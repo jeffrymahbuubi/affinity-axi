@@ -1,15 +1,18 @@
 // `setup hook`: a generic session-start integration. By default it prints the
 // command any coding agent can run at session start. With `--file` it keeps one
 // `{hooks:[{type:"command",command}]}` entry in a JSON file idempotently
-// (install, repair a moved bin path, check, remove). No agent-specific path is
+// (install, replace, check, remove). The command is the bare `affinity-axi --brief`
+// (found through PATH when the hook runs); `--absolute` writes the full path of this
+// install instead and repairs a moved bin path. No agent-specific path is
 // built in; the caller names the file and, optionally, the dotted key of the
 // array that holds the entries (default `hooks.SessionStart`). Setup never
 // connects to Affinity.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { CommandModule } from "../cli/router.js";
 import type { ConnectFn } from "../mcp/types.js";
+import { helpBlock } from "../output/suggest.js";
 import { AxiError, UsageError } from "../output/errors.js";
 import { emitKV, print } from "../output/toon.js";
 import { shown } from "../affinity/paths.js";
@@ -17,6 +20,9 @@ import { shown } from "../affinity/paths.js";
 type Json = Record<string, unknown>;
 
 const DEFAULT_KEY = "hooks.SessionStart";
+
+/** The default hook command: the bin name, found through PATH when the hook runs. */
+export const BARE_COMMAND = "affinity-axi --brief";
 
 /** Matches a hook command that runs this tool with --brief. */
 const OURS = /affinity-axi(\.js)?"?\s+--brief\s*$/;
@@ -39,8 +45,47 @@ export function hookCommand(bin: string, platform: NodeJS.Platform = process.pla
   return `${/\s/.test(bin) ? `"${bin}"` : bin} --brief`;
 }
 
-function buildCommand(): string {
-  return hookCommand(resolve(process.argv[1] ?? "affinity-axi"));
+/**
+ * The first file named `name` on PATH, or undefined. Starts no process. On win32 a hit
+ * is `<dir>/<name>` or `<dir>/<name><ext>` for each PATHEXT extension plus `.ps1`
+ * (case-insensitive); elsewhere an existing executable file `<dir>/<name>`.
+ */
+export function onPath(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const win = platform === "win32";
+  const lookup = (key: string): string | undefined => {
+    if (!win) return env[key];
+    const k = Object.keys(env).find((e) => e.toLowerCase() === key.toLowerCase());
+    return k === undefined ? undefined : env[k];
+  };
+  const pathValue = lookup("PATH");
+  if (!pathValue) return undefined;
+  const dirs = pathValue.split(win ? ";" : ":").filter((d) => d !== "");
+  const exts = win
+    ? [...(lookup("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e !== ""), ".ps1"].map((e) => e.toLowerCase())
+    : [];
+  const wanted = new Set([name.toLowerCase(), ...exts.map((e) => name.toLowerCase() + e)]);
+  for (const dir of dirs) {
+    try {
+      if (win) {
+        for (const f of readdirSync(dir)) {
+          if (wanted.has(f.toLowerCase()) && statSync(join(dir, f)).isFile()) return join(dir, f);
+        }
+      } else {
+        const p = join(dir, name);
+        if (statSync(p).isFile()) {
+          accessSync(p, constants.X_OK);
+          return p;
+        }
+      }
+    } catch {
+      // unreadable or missing folder, or a non-executable file: skip
+    }
+  }
+  return undefined;
 }
 
 function loadJson(file: string): Json {
@@ -134,6 +179,7 @@ export const setupHook: CommandModule = {
     name: "setup hook",
     summary: "Print the session-start hook command, or keep it in a JSON file with --file",
     flags: [
+      { name: "absolute", type: "boolean", description: "write the full path of this install instead of the affinity-axi command found on PATH" },
       { name: "file", type: "string", description: "JSON file to write the hook entry to (omit to just print the command)" },
       { name: "key", type: "string", default: DEFAULT_KEY, description: "dotted key of the array that holds the entries" },
       { name: "check", type: "boolean", description: "report hook state without writing (needs --file)" },
@@ -142,12 +188,22 @@ export const setupHook: CommandModule = {
     examples: [
       "affinity-axi setup hook",
       "affinity-axi setup hook --file ./hooks.json",
+      "affinity-axi setup hook --file ./hooks.json --absolute",
       "affinity-axi setup hook --file ./hooks.json --check",
       "affinity-axi setup hook --file ./hooks.json --remove",
     ],
   },
   run(parsed) {
-    const command = buildCommand();
+    const absolute = parsed.flags["absolute"] === true;
+    const command = absolute ? hookCommand(resolve(process.argv[1] ?? "affinity-axi")) : BARE_COMMAND;
+    /** The PATH warning, default mode only; printed after the normal block. */
+    const pathWarning = (fileArg: string | undefined): void => {
+      if (absolute || onPath("affinity-axi") !== undefined) return;
+      const help = fileArg === undefined
+        ? "affinity-axi setup hook --absolute   # print the full path of this install instead"
+        : `affinity-axi setup hook --file ${shown(fileArg)} --absolute   # write the full path of this install instead`;
+      print(["warning: affinity-axi was not found on PATH; the hook fails until it is", helpBlock([help])].join("\n"));
+    };
     const fileFlag = parsed.flags["file"];
     const keyFlag = parsed.flags["key"];
     const key = typeof keyFlag === "string" && keyFlag !== "" ? keyFlag : DEFAULT_KEY;
@@ -163,6 +219,7 @@ export const setupHook: CommandModule = {
         ["command", command],
         ["note", "add this command to your agent's session-start hook"],
       ]));
+      pathWarning(undefined);
       return 0;
     }
 
@@ -173,9 +230,16 @@ export const setupHook: CommandModule = {
     const groups = entries(root, path, key, file);
     const ours = findOurs(groups);
     const current = ours.some((h) => h["command"] === command);
+    const isBare = (h: Json) => String(h["command"]).trim() === BARE_COMMAND;
+    const other = ours.find((h) => h["command"] !== command);
 
     if (parsed.flags["check"]) {
-      report(ours.length === 0 ? "not installed" : current ? "installed" : "stale bin path", file, command);
+      const state = ours.length === 0
+        ? "not installed"
+        : current
+          ? "installed"
+          : !absolute ? "installed (absolute path)" : isBare(other!) ? "installed (PATH command)" : "stale bin path";
+      report(state, file, command);
       return 0;
     }
 
@@ -194,15 +258,19 @@ export const setupHook: CommandModule = {
       setEntries(root, path, [...(groups ?? []), { hooks: [{ type: "command", command }] }]);
       writeJson(file, root);
       report("installed", file, command);
+      pathWarning(fileFlag);
       return 0;
     }
     if (!current) {
+      const state = !absolute ? "replaced absolute path" : isBare(other!) ? "replaced PATH command" : "repaired bin path";
       for (const h of ours) h["command"] = command;
       writeJson(file, root);
-      report("repaired bin path", file, command);
+      report(state, file, command);
+      pathWarning(fileFlag);
       return 0;
     }
     report("already installed (no-op)", file, command);
+    pathWarning(fileFlag);
     return 0;
   },
 };

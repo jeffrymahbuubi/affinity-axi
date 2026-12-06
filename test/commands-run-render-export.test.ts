@@ -127,6 +127,18 @@ describe("run", () => {
     expect(r.code).toBe(0);
   });
 
+  it("ignores close() in comments, strings and a CurveBuilder, still refuses a document close", async () => {
+    const body = "// d.close()\nconst s = \"x.close()\";\nconst b = new CurveBuilder(); b.close();\n";
+    server.onScript("CurveBuilder", "fine");
+    const ok = await run_(writeScript("g1.js", body));
+    expect(ok.code).toBe(0);
+    const opened = server.sessionsOpened();
+    const bad = await run_(writeScript("g2.js", `${body}doc.close();\n`));
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain("script calls close() at line 4");
+    expect(server.sessionsOpened()).toBe(opened);
+  });
+
   it("allows ML-assisted APIs", async () => {
     server.onScript("removeBackground", "done");
     const file = writeScript("ml.js", "doc.removeBackground();\n");

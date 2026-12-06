@@ -12,6 +12,8 @@
 // are not listed here and are always allowed.
 
 import type { AiHit } from "../mcp/types.js";
+import { isSafeCloseReceiver } from "./close-receiver.js";
+import { maskScript } from "./script-mask.js";
 
 export const AI_IDENTIFIERS: readonly string[] = [
   "generateImage",
@@ -61,21 +63,33 @@ export function scanForAi(source: string): AiHit[] {
 // Blocking-call guard: calls that can open a modal prompt in Affinity. Scripts
 // run on Affinity's UI thread, so a prompt nobody answers blocks the call until
 // it times out and can leave the app hung (2026-10-24: Document.close() on an
-// unsaved document had to be force-quit). Same textual best-effort as above.
-const BLOCKING: Array<{ identifier: string; re: RegExp }> = [
-  { identifier: "close()", re: /\.close\s*\(/g },
-  { identifier: "closeAsync()", re: /\.closeAsync\s*\(/g },
-  { identifier: "/dialog.js", re: /require\(\s*['"`]\/dialog\.js['"`]\s*\)/g },
-];
+// unsaved document had to be force-quit). The scan runs on a masked copy of the
+// script (script-mask.ts): comments and string text are blanked, so a mention in
+// either is not a hit. `.close(` is a hit unless its receiver is proven to be a
+// CurveBuilder (close-receiver.ts); `.closeAsync(` and `/dialog.js` are never
+// exempt. Still textual: dynamic property access is not seen.
+const CLOSE_RE = /\.close\s*\(/g;
+const CLOSE_ASYNC_RE = /\.closeAsync\s*\(/g;
+const DIALOG_RE = /require\s*\(\s*(['"`])\/dialog\.js\1\s*\)/g;
 
 /** Calls that may open a modal prompt, with their 1-based line, sorted by line. */
 export function scanForBlocking(source: string): AiHit[] {
+  const { code, text } = maskScript(source);
+  const found: Array<{ identifier: string; index: number }> = [];
+  for (const m of code.matchAll(CLOSE_RE)) {
+    if (!isSafeCloseReceiver(code, m.index)) found.push({ identifier: "close()", index: m.index });
+  }
+  for (const m of code.matchAll(CLOSE_ASYNC_RE)) found.push({ identifier: "closeAsync()", index: m.index });
+  for (const m of text.matchAll(DIALOG_RE)) {
+    if (code.startsWith("require", m.index)) found.push({ identifier: "/dialog.js", index: m.index });
+  }
   const hits: AiHit[] = [];
-  source.split(/\r\n|\r|\n/).forEach((text, i) => {
-    for (const { identifier, re } of BLOCKING) {
-      re.lastIndex = 0;
-      if (re.test(text)) hits.push({ identifier, line: i + 1 });
-    }
-  });
-  return hits;
+  const seen = new Set<string>();
+  for (const { identifier, index } of found) {
+    const line = 1 + (source.slice(0, index).match(/\r\n|\r|\n/g) ?? []).length;
+    if (seen.has(`${identifier}@${line}`)) continue;
+    seen.add(`${identifier}@${line}`);
+    hits.push({ identifier, line });
+  }
+  return hits.sort((a, b) => a.line - b.line); // stable: close, closeAsync, dialog within a line
 }

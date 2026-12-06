@@ -41,13 +41,13 @@ describe("NAMED_SOURCE", () => {
     for (const l of top) expect(l).toMatch(/^function axi\w+\(/);
   });
 
-  it("keeps the spread helpers internal, splice-safe and free of close(", () => {
+  it("keeps the spread helpers internal, splice-safe and have one builder close", () => {
     for (const n of ["axiSpreadOf", "axiOnSpread", "axiStoryRange"]) {
       expect(NAMED_INTERNAL).toContain(n);
       expect(NAMED_INDEX.map((h) => h.name)).not.toContain(n);
     }
     for (const n of declared) expect(HELPERS_SOURCE.split("function " + n + "(").length - 1).toBeLessThanOrEqual(1);
-    expect(HELPERS_SOURCE).not.toMatch(/close\s*\(/);
+    expect(HELPERS_SOURCE.match(/\.close\s*\(/g) ?? []).toHaveLength(1);
   });
 
   it("styles text through glyph deltas over the story range, never node.setText or the node brush on text", () => {

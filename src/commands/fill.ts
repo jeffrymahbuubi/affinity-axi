@@ -41,6 +41,7 @@ import { deriveKeys, keyRenames, loadRecords, type DataRecord } from "./batch-da
 import { BRAND_FLAG, injectBrand, loadBrand, resolveBrandRef } from "../affinity/brand.js";
 import { budgetFor, ladderFor, MAX_KB_FLAG, MIN_SCALE_FLAG, NO_FIT_SUGGESTION } from "../affinity/export-budget.js";
 import { exportDoc, recordExports, type ExportCtx } from "./fill-export.js";
+import { NO_TIMER, RecordTimer, TIMING_FLAG, summarise, timingBlock, withSteps } from "./timing.js";
 import { FatalRecord, leftOpenHelp, saveFailNote, targetOpenNote } from "./fill-parts.js";
 
 const BIN = "affinity-axi";
@@ -54,6 +55,8 @@ interface Row {
   status: "ok" | "failed" | "skipped";
   doc: string;
   ms: number;
+  steps?: string;
+  timer?: RecordTimer; // never printed: listRow prints only the listed fields
   note: string;
 }
 
@@ -71,6 +74,7 @@ interface Ctx extends ExportCtx {
   ignoreUnknown: boolean;
   hideMissing: boolean;
   flags: string[];
+  timing: boolean;
   exported: number;
   leftOpen: string[];
   failedCopies: number; // template copies written under <out-dir>/_failed/ so a dirty document could be closed
@@ -95,7 +99,7 @@ async function step<T>(c: Ctx, script: string, what: string, uuid?: string): Pro
  * `context` (the reason this record failed) leads the fatal message so the real error is not lost.
  */
 async function closeDoc(c: Ctx, uuid: string, context?: string): Promise<"closed" | "missing"> {
-  const r = await step<{ status: string }>(c, DOC_CLOSE(uuid), "closing the document", uuid);
+  const r = await (c.timer ?? NO_TIMER).run("close", () => step<{ status: string }>(c, DOC_CLOSE(uuid), "closing the document", uuid));
   if (r.status === "closed") return "closed";
   if (r.status === "missing") return "missing";
   const why = r.status === "dirty" ? "has unsaved changes" : "is still open after close";
@@ -105,9 +109,14 @@ async function closeDoc(c: Ctx, uuid: string, context?: string): Promise<"closed
 
 async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Promise<Row> {
   const started = Date.now();
+  const t = new RecordTimer();
+  c.timer = t;
   const afPath = join(c.outDir, `${key}.af`);
   let uuid: string | undefined;
-  const row = (status: Row["status"], note: string): Row => ({ key, status, doc: uuid ? uuid.slice(0, 8) : "", ms: Date.now() - started, note: oneLine(note) });
+  const row = (status: Row["status"], note: string): Row => {
+    const ms = Date.now() - started;
+    return { key, status, doc: uuid ? uuid.slice(0, 8) : "", ms, ...(c.timing ? { steps: t.cell(ms) } : {}), timer: t, note: oneLine(note) };
+  };
   const log = (outcome: string, saved: boolean, path?: string): void => {
     if (uuid === undefined) return;
     try {
@@ -125,7 +134,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
     return row("failed", `${verdict.message} (--force to replace)`);
   }
 
-  const opened = await step<{ status: string; uuid?: string }>(c, FILL_OPEN(c.template, afPath), "opening the template");
+  const opened = await t.run("open", () => step<{ status: string; uuid?: string }>(c, FILL_OPEN(c.template, afPath), "opening the template"));
   if (opened.status === "target-open") return row("failed", targetOpenNote(key)); // nothing was loaded; the open document is the user's
   uuid = opened.uuid?.toUpperCase();
   if (opened.status === "already-open") {
@@ -140,7 +149,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
     const rel = `_failed/${key}-${id.slice(0, 8)}.af`;
     const scratch = join(c.outDir, "_failed", `${key}-${id.slice(0, 8)}.af`);
     mkdirSync(dirname(scratch), { recursive: true });
-    const saved = await step<{ status: string; dirty?: boolean }>(c, DOC_SAVE(id, scratch), "saving a copy of the failed document", id);
+    const saved = await t.run("save", () => step<{ status: string; dirty?: boolean }>(c, DOC_SAVE(id, scratch), "saving a copy of the failed document", id));
     if (saved.status === "missing") {
       log("exception", false);
       return row("failed", `${base} (document vanished)`);
@@ -148,10 +157,12 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
     if (saved.dirty === true || !existsSync(scratch)) throw new FatalRecord(`${base}; could not save a copy to ${shown(scratch)}; left open`, id);
     log("exception", false, scratch);
     try {
-      const m = recordSave(scratch, id, null, process.cwd());
-      m.madeBy = { script: "fill", scriptSha256: c.templateSha, args: rec, flags: c.flags, ...(c.brand ? { brand: brandFor(c.brand.ref, scratch) } : {}) };
-      m.notes = [...(m.notes ?? []), { time: new Date().toISOString(), text: `fill: ${base}; saved only so the document could be closed` }];
-      writeManifest(scratch, m);
+      t.runSync("manifest", () => {
+        const m = recordSave(scratch, id, null, process.cwd());
+        m.madeBy = { script: "fill", scriptSha256: c.templateSha, args: rec, flags: c.flags, ...(c.brand ? { brand: brandFor(c.brand.ref, scratch) } : {}) };
+        m.notes = [...(m.notes ?? []), { time: new Date().toISOString(), text: `fill: ${base}; saved only so the document could be closed` }];
+        writeManifest(scratch, m);
+      });
     } catch {
       // the copy is saved; the manifest is a courtesy
     }
@@ -164,7 +175,8 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
   // Apply. A refusal changes nothing, so the document is clean and can be closed.
   let result;
   try {
-    result = await c.client.callTool("execute_script", { script: withHelpers(c.brand ? injectBrand(FILL_APPLY(uuid, edits, c.ignoreUnknown, c.hideMissing), c.brand.kit) : FILL_APPLY(uuid, edits, c.ignoreUnknown, c.hideMissing)) }, { timeoutMs: c.timeoutMs });
+    const id = uuid;
+    result = await t.run("apply", () => c.client.callTool("execute_script", { script: withHelpers(c.brand ? injectBrand(FILL_APPLY(id, edits, c.ignoreUnknown, c.hideMissing), c.brand.kit) : FILL_APPLY(id, edits, c.ignoreUnknown, c.hideMissing)) }, { timeoutMs: c.timeoutMs }));
   } catch (err) {
     throw new FatalRecord(`applying the record failed: ${err instanceof Error ? err.message : String(err)}`, uuid);
   }
@@ -208,7 +220,8 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
 
   let saved: { status: string; dirty?: boolean };
   try {
-    saved = await step<{ status: string; dirty?: boolean }>(c, DOC_SAVE(uuid, afPath), `saving ${basename(afPath)}`, uuid);
+    const id = uuid;
+    saved = await t.run("save", () => step<{ status: string; dirty?: boolean }>(c, DOC_SAVE(id, afPath), `saving ${basename(afPath)}`, id));
   } catch (err) {
     // The open document is the filled template, not the record's file: say so, so it is not saved over the template.
     if (err instanceof FatalRecord) throw new FatalRecord(saveFailNote(err.message, key, c.template, uuid, c.outDir), uuid);
@@ -220,9 +233,12 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
   log("ok", true);
   try {
     // The same writer as `doc save`; the file's origin is this command, with the record as its args.
-    const m = recordSave(afPath, uuid, null, process.cwd(), { forced: verdict.forced });
-    m.madeBy = { script: "fill", scriptSha256: c.templateSha, args: rec, flags: c.flags, ...(c.brand ? { brand: brandFor(c.brand.ref, afPath) } : {}) };
-    writeManifest(afPath, m);
+    const id = uuid;
+    t.runSync("manifest", () => {
+      const m = recordSave(afPath, id, null, process.cwd(), { forced: verdict.forced });
+      m.madeBy = { script: "fill", scriptSha256: c.templateSha, args: rec, flags: c.flags, ...(c.brand ? { brand: brandFor(c.brand.ref, afPath) } : {}) };
+      writeManifest(afPath, m);
+    });
   } catch (err) {
     notes.push(`manifest NOT WRITTEN (${err instanceof Error ? err.message : String(err)})`);
   }
@@ -233,7 +249,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, edits: Edit[]): Prom
     try {
       const x = await exportDoc(c, uuid, key);
       c.exported += x.files.length;
-      recordExports(c, afPath, x.entries);
+      t.runSync("record", () => recordExports(c, afPath, x.entries));
       notes.push(x.summary);
       if (x.metaNote !== null) notes.push(`metadata: ${x.metaNote}`);
       if (x.miss !== null) {
@@ -266,6 +282,7 @@ export function make(connect: ConnectFn): CommandModule {
         { ...MIN_SCALE_FLAG },
         { name: "limit", type: "string", description: "process only the first N records" },
         { name: "continue-on-error", type: "boolean", description: "keep going after a failed record (default: stop at the first failure); a failed ML record whose undo leaves the document dirty is saved under _failed/ and closed" },
+        { ...TIMING_FLAG },
         FORCE_FLAG,
         { name: "ignore-unknown", type: "boolean", description: "a data key with no slot is skipped instead of failing the record" },
         { name: "hide-missing", type: "boolean", description: "hide a slot instead of leaving it: when the record has no field for it, or the value is empty (\"\", spaces, or null in JSON); elements named with:<key> hide with slot:<key>" },
@@ -313,8 +330,10 @@ export function make(connect: ConnectFn): CommandModule {
       const brandPath = resolveBrandRef(typeof parsed.flags["brand"] === "string" ? parsed.flags["brand"] : undefined, process.env, process.cwd());
       const brand = brandPath ? loadBrand(brandPath) : undefined;
 
+      const timing = parsed.flags["timing"] === true;
+      const fields = timing ? withSteps(ROW_FIELDS) : ROW_FIELDS;
       if (records.length === 0) {
-        print([emitList("records", [], ROW_FIELDS), `saved: ${shown(outDir)}`, "exported: 0"].join("\n"));
+        print([emitList("records", [], fields), `saved: ${shown(outDir)}`, "exported: 0"].join("\n"));
         return 0;
       }
 
@@ -332,6 +351,7 @@ export function make(connect: ConnectFn): CommandModule {
         preset,
         ext,
         allBoards,
+        timing,
         flags: [...(preset ? [`--export ${preset}`] : []), ...(allBoards ? ["--all-artboards"] : []), ...(budget ? [`--max-kb ${budget.kb}`] : []), ...(typeof parsed.flags["min-scale"] === "string" ? [`--min-scale ${parsed.flags["min-scale"]}`] : []), ...(parsed.flags["ignore-unknown"] === true ? ["--ignore-unknown"] : []), ...(hideMissing ? ["--hide-missing"] : []), ...(parsed.flags["force"] === true ? ["--force"] : [])],
         exported: 0,
         leftOpen: [],
@@ -360,9 +380,9 @@ export function make(connect: ConnectFn): CommandModule {
 
         const emit = (r: Row): void => {
           rows.push(r);
-          print(listRow(r as unknown as Record<string, unknown>, ROW_FIELDS)); // progress is the table: each row is out as its record finishes
+          print(listRow(r as unknown as Record<string, unknown>, fields)); // progress is the table: each row is out as its record finishes
         };
-        print(listHeader("records", records.length, ROW_FIELDS));
+        print(listHeader("records", records.length, fields));
         const keepGoing = parsed.flags["continue-on-error"] === true;
         let stopped: string | undefined;
         for (let i = 0; i < records.length; i++) {
@@ -391,6 +411,10 @@ export function make(connect: ConnectFn): CommandModule {
       const failed = rows.filter((r) => r.status === "failed").length;
       const out = [`saved: ${shown(outDir)}`, `exported: ${ctx.exported}`];
       if (budget) out.push(`budget_kb: ${budget.kb}`);
+      if (timing) {
+        const block = timingBlock(summarise(rows.filter((r) => r.status === "ok" && r.timer).map((r) => ({ totalMs: r.ms, timer: r.timer! }))));
+        if (block !== "") out.push(block);
+      }
       if (ctx.failedCopies > 0) out.push(`failedCopies: ${shown(join(outDir, "_failed"))}`);
       if (ctx.leftOpen.length > 0) out.push(`leftOpen: ${ctx.leftOpen.join(" ")}`);
       const firstOk = rows.find((r) => r.status === "ok");

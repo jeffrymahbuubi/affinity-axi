@@ -20,6 +20,7 @@ import { helpBlock } from "../output/suggest.js";
 import { emitBlock, emitKV, emitList, print } from "../output/toon.js";
 import { truncate, truncationNote } from "../output/truncate.js";
 import { TransportError } from "../mcp/client.js";
+import { enterRun, recoverDiscard, recoveryReport } from "./recover.js";
 import type { AffinityClient, ConnectFn } from "../mcp/types.js";
 
 const OUTPUT_LIMIT = 1500;
@@ -255,6 +256,7 @@ export function make(connect: ConnectFn): CommandModule {
 
       const url = typeof parsed.flags["url"] === "string" ? parsed.flags["url"] : undefined;
       const client = await connect({ url });
+      const leave = enterRun();
       let text: string;
       let outcome: ReturnType<typeof classify>;
       const started = Date.now();
@@ -275,6 +277,19 @@ export function make(connect: ConnectFn): CommandModule {
       let called: Called = false;
       let opened: DocListing["documents"] = [];
       let fin: FinishResult | undefined;
+      // After a call that threw: with --discard, reconnect and drop the documents the run created (prints; never throws).
+      const recover = async (before: DocListing | null, desktop: string): Promise<void> => {
+        if (!finish?.discard) return;
+        let lines: string[];
+        let helps: string[] = [];
+        if (before === null) lines = ["recovery: skipped: the open documents could not be listed before the run", "discarded: none"];
+        else {
+          const rep = recoveryReport(await recoverDiscard({ connect, url, known: new Set(before.documents.map((d) => d.uuid.toUpperCase())), desktop, by: "run", quietMs: timeoutMs }));
+          lines = rep.lines;
+          helps = rep.helps;
+        }
+        print([...lines, ...(helps.length > 0 ? [helpBlock(helps)] : [])].join("\n"));
+      };
       try {
         // Before the call, so a failed run can name the documents it left open.
         const before = await listDocs(client);
@@ -289,6 +304,7 @@ export function make(connect: ConnectFn): CommandModule {
           ms = Date.now() - started;
           const timedOut = err instanceof TransportError && /timed out/.test(err.message);
           logged(timedOut ? "timeout" : "error", "", null);
+          await recover(before, desktop);
           throw err;
         }
         ms = Date.now() - started;
@@ -306,16 +322,22 @@ export function make(connect: ConnectFn): CommandModule {
         logged(outcome.kind, text, listing);
         if (finish) {
           const bk = brand && brandKit ? { kit: brandKit, ref: brand } : undefined;
-          fin =
-            outcome.kind === "ok"
-              ? await finishOk(client, finish, { desktop, text, opened, listing, timeoutMs, brand: bk })
-              : await finishFailed(client, finish, { desktop, opened, listingsRead: before !== null && listing !== null });
+          try {
+            fin =
+              outcome.kind === "ok"
+                ? await finishOk(client, finish, { desktop, text, opened, listing, timeoutMs, brand: bk })
+                : await finishFailed(client, finish, { desktop, opened, listingsRead: before !== null && listing !== null });
+          } catch (err) {
+            if (err instanceof TransportError) await recover(before, desktop);
+            throw err;
+          }
         }
-        if (before) {
+        if (before && !fin?.guarded) {
           const gone = new Set(fin?.gone ?? []);
           markOwned(opened.filter((d) => d.path === "" && !gone.has(d.uuid.toUpperCase())).map((d) => d.uuid), "run");
         }
       } finally {
+        leave();
         client.close();
       }
 

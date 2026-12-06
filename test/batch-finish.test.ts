@@ -4,11 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { make } from "../src/commands/batch.js";
 import { readManifest } from "../src/affinity/manifest.js";
 import { readOwned } from "../src/affinity/owned.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
+import { fastRecovery } from "./helpers/recover-fast.js";
 import { FIXTURE_APP } from "./fake-mcp/fixtures.js";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
 
@@ -287,7 +288,8 @@ describe("batch --discard after a failed record (F9)", () => {
     expect(scripts().some((s) => s.includes("doc-close"))).toBe(false);
   });
 
-  it("a fatal record discards nothing", async () => {
+  it("a fatal record (call threw) reconnects and drops the unsaved document it created, not one from the start", async () => {
+    onTestFinished(fastRecovery());
     stub();
     stubListing((call) => (call === 1 ? [] : [{ uuid: HALF, path: "", dirty: true }]));
     // a call that throws (timeout, transport) leaves the state unknown
@@ -297,7 +299,27 @@ describe("batch --discard after a failed record (F9)", () => {
     });
     const r = await runCommand(flaky, batchArgs(["--discard"], JSON.stringify([{ slug: "b" }])));
     expect(r.code).toBe(1);
-    expect(scripts().some((s) => s.includes("doc-close"))).toBe(false);
+    expect(r.stdout).toContain("call failed: socket hang up");
+    expect(r.stdout).toContain("discarded after failure: BBBBBBBB");
+    expect(r.stdout).toContain("discarded: 1");
+    expect(scripts().filter((x) => x.includes("doc-close")).every((x) => x.includes(HALF))).toBe(true);
+    expect(scripts().some((x) => x.includes("doc-close"))).toBe(true);
+  });
+
+  it("with another affinity-axi run active, a failed record drops nothing and names the document", async () => {
+    stub({ fail });
+    stubListing((call) => (call === 1 ? [] : [{ uuid: HALF, path: "", dirty: true }]));
+    const dir = join(process.env["AFFINITY_AXI_HOME"]!, "active");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${process.ppid}.json`), "{}");
+    const r = await runCommand(batch, batchArgs(["--discard"], JSON.stringify([{ slug: "b" }])));
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("discard skipped: another affinity-axi run is active");
+    expect(r.stdout).toContain("left open: BBBBBBBB (unsaved)");
+    expect(r.stdout).toContain(`leftOpen: ${HALF}`);
+    expect(r.stdout).toContain("discarded: 0");
+    expect(scripts().some((x) => x.includes("doc-close"))).toBe(false);
+    expect(readOwned().has(HALF.toUpperCase())).toBe(false);
   });
 });
 

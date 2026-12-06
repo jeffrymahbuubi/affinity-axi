@@ -1,14 +1,16 @@
 command: affinity-axi setup hook
 summary: Print the session-start hook command, or keep it in a JSON file with --file
-flags[5]{flag,default,description}:
+flags[6]{flag,default,description}:
+  --absolute,,write the full path of this install instead of the affinity-axi command found on PATH
   --file,,JSON file to write the hook entry to (omit to just print the command)
   --key,hooks.SessionStart,dotted key of the array that holds the entries
   --check,,report hook state without writing (needs --file)
   --remove,,remove the hook entry (needs --file)
   --help,,show this help
-examples[4]:
+examples[5]:
   affinity-axi setup hook
   affinity-axi setup hook --file ./hooks.json
+  affinity-axi setup hook --file ./hooks.json --absolute
   affinity-axi setup hook --file ./hooks.json --check
   affinity-axi setup hook --file ./hooks.json --remove
 output[1]:

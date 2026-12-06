@@ -7,8 +7,9 @@
 // Probe result (Affinity 3.3.3.5004, test/live/vector-probe.js): a polygon ended
 // with a plain lineToXY back to its start fills with no outline; addBezierXY
 // works; rotation through DocumentCommand.createTransform works on shapes,
-// boolean results and text. The polygon is closed with that final lineToXY
-// (the run guard rejects the CurveBuilder close call).
+// boolean results and text. The polygon is closed with the builder's own close
+// statement (probe poly-close); the run guard accepts it only on a CurveBuilder
+// variable declared in the same block.
 
 import type { HelperInfo } from "./helpers-core.js";
 
@@ -50,7 +51,7 @@ function axiShapePaint(o) {
 }
 
 // Polygon through points ([x,y] or {x,y}, document px). closed (default true)
-// needs 3 points and ends with a line back to the first point; closed:false
+// needs 3 points and is closed with the builder's close statement; closed:false
 // needs 2 points and a stroke. fill and/or stroke is required.
 function axiPolygon(doc, points, o) {
   const opts = o || {};
@@ -68,7 +69,7 @@ function axiPolygon(doc, points, o) {
   const { PolyCurveNodeDefinition } = require('/nodes.js');
   const b = new CurveBuilder().beginXY(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i += 1) { b.lineToXY(pts[i][0], pts[i][1]); }
-  if (closed) { b.lineToXY(pts[0][0], pts[0][1]); }
+  if (closed) { b.close(); }
   const pc = PolyCurve.create();
   pc.addCurve(b.createCurve());
   doc.addNode(PolyCurveNodeDefinition.create(pc, paint[0], paint[1], paint[2], paint[3]));
