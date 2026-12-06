@@ -33,7 +33,12 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const SAVED = "/home/x/proj/photo.af";
+// A real absolute path for the platform: Affinity on Windows lists drive paths.
+const PROJ = process.platform === "win32" ? "C:\\x\\proj" : "/home/x/proj";
+const SAVED = join(PROJ, "photo.af");
+const OTHER = join(PROJ, "other.af");
+// The log stores paths with "/" on every OS.
+const STORED = SAVED.replace(/\\/g, "/");
 const REOPENED = "AAAAAAAA-0000-4000-8000-000000000001";
 const listing = (path: string): string =>
   JSON.stringify({ current: FIXTURE_UUID, documents: [{ uuid: FIXTURE_UUID, title: "photo", dirty: false, units: "Pixel", path }] });
@@ -51,10 +56,10 @@ describe("run provenance paths", () => {
     const r = await exec();
     expect(r.stdout).toContain("provenance: logged (ai-generated)");
     const [rec] = readProvenance();
-    expect(rec).toMatchObject({ documents: [FIXTURE_UUID], paths: [SAVED] });
+    expect(rec).toMatchObject({ documents: [FIXTURE_UUID], paths: [STORED] });
     // a reopened document: new uuid, same saved path
     expect(isAiGenerated(REOPENED, process.cwd(), { docPath: SAVED })).toBe(true);
-    expect(isAiGenerated(REOPENED, process.cwd(), { docPath: "/home/x/proj/other.af" })).toBe(false);
+    expect(isAiGenerated(REOPENED, process.cwd(), { docPath: OTHER })).toBe(false);
   });
 
   it("an unsaved document writes paths: []", async () => {
