@@ -135,16 +135,16 @@ describe("printed paths use / on every OS", () => {
     }
   });
 
-  it("usage errors: run with a missing file, export with a hidden path, batch with a missing template", () => {
+  it("usage errors: run with a missing file, doc save with a hidden path, batch with a missing template", () => {
     const run = cli("run", join("nowhere", "gone", "a.js"));
     expect(run.status).toBe(2);
     expect(run.text).toContain("nowhere/gone/a.js");
     expectNoBackslash("run (missing file)", run.text);
 
-    const hidden = cli("export", "current", "PNG", join(nested, ".cache", "x.png"));
+    const hidden = cli("doc", "save", "current", join(nested, ".cache", "x.af"));
     expect(hidden.status).toBe(2);
     expect(hidden.text).toContain("hidden folder");
-    expectNoBackslash("export (hidden path)", hidden.text);
+    expectNoBackslash("doc save (hidden path)", hidden.text);
 
     const batch = cli("batch", join("nowhere", "gone", "t.js"), "--data", join(nested, "d.json"));
     expect(batch.status).toBe(2);

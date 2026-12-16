@@ -1,7 +1,7 @@
 // `print`: preset checks, the export and CMYK scripts, the offline preflight and exit codes,
 // against the fake server. The area-export handler writes synthetic PDFs at the output path.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -179,13 +179,55 @@ describe("print", () => {
     expect(exported()).toHaveLength(0);
   });
 
-  it("an output path in a hidden folder exits 2 before app-info", async () => {
+  const stagedLeft = (): string[] => readdirSync(desktop).filter((f) => f.startsWith("affinity-axi-"));
+
+  it("an output path in a dot-folder is exported through a Desktop temp file and preflighted at the target", async () => {
     stubAll();
-    const r = await runCommand(print, ["current", "--out", join(desktop, ".proofs", "a.pdf")]);
+    const out = join(desktop, ".proofs", "a.pdf");
+    server.onScript("affinity-axi:area-export", (script) => {
+      const path = JSON.parse(/const outPath = (.*);/.exec(script)![1]!) as string;
+      expect(path).not.toContain(".proofs");
+      writeFileSync(path, pdf());
+      return "{}";
+    });
+    const r = await runCommand(print, ["current", "--out", out]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(`file: ${slash(out)}`);
+    expect(r.stdout).toContain("staged: via a temp file on the Desktop (Affinity cannot write inside dot-folders); the temp file was removed");
+    expect(r.stdout).toMatch(/\n  pdf-header,ok,/);
+    expect(readFileSync(out).length).toBeGreaterThan(0);
+    expect(stagedLeft()).toEqual([]);
+  });
+
+  it("a visible target prints no staged line and exports straight to it", async () => {
+    stubAll();
+    const out = join(desktop, "plain.pdf");
+    exportWrites(pdf(), out);
+    const r = await runCommand(print, ["current", "--out", out]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).not.toContain("staged:");
+  });
+
+  it("a dot-folder target outside the Desktop is still refused", async () => {
+    stubAll();
+    const r = await runCommand(print, ["current", "--out", join(root, ".elsewhere", "x.pdf")]);
     expect(r.code).toBe(2);
-    expect(r.stdout).toContain("output path is inside a hidden folder or file ('.proofs')");
-    expect(server.sessionsOpened()).toBe(0);
+    expect(r.stdout).toContain("outside the Desktop folder");
     expect(exported()).toHaveLength(0);
+  });
+
+  it("a failed export to a dot-folder leaves the Desktop clean and the target absent", async () => {
+    stubAll();
+    const out = join(desktop, ".proofs", "a.pdf");
+    server.onScript("affinity-axi:area-export", (script) => {
+      writeFileSync(JSON.parse(/const outPath = (.*);/.exec(script)![1]!) as string, "partial");
+      throw new Error("boom");
+    });
+    const r = await runCommand(print, ["current", "--out", out]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("boom");
+    expect(existsSync(out)).toBe(false);
+    expect(stagedLeft()).toEqual([]);
   });
 
   it("an export that writes no file exits 1", async () => {

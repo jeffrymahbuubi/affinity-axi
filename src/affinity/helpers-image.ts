@@ -12,9 +12,9 @@
 import type { HelperInfo } from "./helpers-core.js";
 
 export const IMAGE_INDEX: readonly HelperInfo[] = [
-  { name: "axiImage", signature: "axiImage(doc, {path,x,y,w,h,fit,radius,frame,focus,raster,name,rotate,mirror})", summary: "place an image file (under Desktop) as a pixel layer; rotate 0|90|180|270 (degrees clockwise) and mirror:true (horizontal flip, applied first) turn the picture before the fit, for a file whose EXIF orientation Affinity ignores; fit contain (default, inside the box, top-left) | cover (fills w x h, clipped to a picture frame, centred on focus {x,y} 0-1) | stretch; radius px (or frame:true) clips to a rounded picture frame; raster:false keeps an image node; name sets the image node's userDescription (its frame gets name-frame); returns the image node (its parent is the frame)" },
-  { name: "axiReplaceImage", signature: "axiReplaceImage(doc, node, path, {fit,raster,name,rotate,mirror})", summary: "swap the picture in node (image, pixel layer or its frame) for another file, same slot: createReplaceBitmap when the pixel size matches, else re-placed with fit cover (default) into the old box and frame, keeping the old node's name unless name is given; rotate/mirror as axiImage (the picture is then always re-placed, never swapped in place); returns the new node" },
-  { name: "axiGrade", signature: "axiGrade(doc, node, spec|look, {replace})", summary: "non-destructive adjustment stack on an image or pixel layer from a JSON spec; keys whiteBalance{temp,tint} exposure levels{black,white,gamma,outBlack,outWhite} curves brightnessContrast{brightness,contrast} shadowsHighlights{shadows,highlights} vibrance saturation hsl{hue,saturation,luminosity} selectiveColour{reds|yellows|greens|cyans|blues|magentas|whites|neutrals|blacks: {c,m,y,k} each -1..1, relative} splitToning{shadowsHue,shadowsSat,highlightsHue,highlightsSat,balance}, then live filters denoise, clarity, sharpen, vignette (each true for the defaults or a params object, see axiFilter); spec may be a look name; {replace: true} first deletes the target's existing adjustment and filter children so a re-grade leaves one stack (default false appends)" },
+  { name: "axiImage", signature: "axiImage(doc, {path,x,y,w,h,fit,radius,frame,focus,raster,name,rotate,mirror,orient})", summary: "place an image file (under Desktop) as a pixel layer; the EXIF orientation of a JPEG or TIFF is applied by default (one note per file); rotate 0|90|180|270 (degrees clockwise) and mirror:true (horizontal flip, applied first) turn the picture before the fit and mean the tag is ignored; orient:false places the file as stored; fit contain (default, inside the box, top-left) | cover (fills w x h, clipped to a picture frame, centred on focus {x,y} 0-1) | stretch; radius px (or frame:true) clips to a rounded picture frame; raster:false keeps an image node; name sets the image node's userDescription (its frame gets name-frame); returns the image node (its parent is the frame)" },
+  { name: "axiReplaceImage", signature: "axiReplaceImage(doc, node, path, {fit,raster,name,rotate,mirror,orient})", summary: "swap the picture in node (image, pixel layer or its frame) for another file, same slot: createReplaceBitmap when the pixel size matches, else re-placed with fit cover (default) into the old box and frame, keeping the old node's name unless name is given; EXIF orientation, rotate, mirror and orient as axiImage (a picture that is turned is always re-placed, never swapped in place); returns the new node" },
+  { name: "axiGrade", signature: "axiGrade(doc, node, spec|look, {replace})", summary: "non-destructive adjustment stack on an image or pixel layer from a JSON spec; keys whiteBalance{temp,tint} (each -1..1, 0 = neutral; temp + warmer, - cooler; tint + greener, - magenta) exposure levels{black,white,gamma,outBlack,outWhite} curves brightnessContrast{brightness,contrast} shadowsHighlights{shadows,highlights} vibrance saturation hsl{hue,saturation,luminosity} selectiveColour{reds|yellows|greens|cyans|blues|magentas|whites|neutrals|blacks: {c,m,y,k} each -1..1, relative} splitToning{shadowsHue,shadowsSat,highlightsHue,highlightsSat,balance}, then live filters denoise, clarity, sharpen, vignette (each true for the defaults or a params object, see axiFilter); spec may be a look name; {replace: true} first deletes the target's existing adjustment and filter children so a re-grade leaves one stack (default false appends)" },
   { name: "axiLook", signature: "axiLook(name, overrides?)", summary: "grade spec preset: 'warm-soft' (warm, lifted blacks, gentle colour), 'neutral' (light tone correction only, for Google Business Profile where heavy filters are disallowed) or 'airy' (bright, soft shadows, light warm highlights, for interiors); overrides is shallow-merged over the preset by top-level key, e.g. axiLook('airy', {exposure: 0.45, brightnessContrast: {contrast: 0.1}}); returns a fresh object" },
 ];
 
@@ -48,7 +48,8 @@ function axiFilePath(p, who) {
 // addNode (a plain document). box {x,y,w,h} and fit place it: contain (default, top-left aligned),
 // cover or stretch. focus {x,y} (0-1) positions the overflow of cover. o.mirror
 // (horizontal flip, first) and o.rotate (0, 90, 180, 270 degrees clockwise on screen,
-// y down) turn the placed node about its centre before the fit is measured.
+// y down) turn the placed node about its centre before the fit is measured. Explicit
+// only: axiImage and axiReplaceImage resolve the EXIF orientation first (axiOrientFor).
 // Returns the image node.
 function axiPlace(doc, o, box, target) {
   const { ImageNodeDefinition } = require('/nodes.js');
@@ -110,10 +111,11 @@ function axiPlace(doc, o, box, target) {
   return node;
 }
 
-// Internal: validate the rotate and mirror options before any SDK call.
+// Internal: validate the rotate, mirror and orient options before any SDK call.
 function axiOrientCheck(who, o) {
   if (o.rotate !== undefined && [0, 90, 180, 270].indexOf(o.rotate) < 0) { throw new Error(who + ': rotate must be 0, 90, 180 or 270 (degrees clockwise)'); }
   if (o.mirror !== undefined && typeof o.mirror !== 'boolean') { throw new Error(who + ': mirror must be true or false'); }
+  if (o.orient !== undefined && typeof o.orient !== 'boolean') { throw new Error(who + ': orient must be true or false'); }
 }
 
 // Internal: throw before any SDK edit when doc is a CMYK document (addNode fails inside
@@ -144,6 +146,8 @@ function axiCmykGuard(who, doc) {
 // on pixel layers (they silently do nothing on an image node), so the result is
 // rasterised at its placed size unless o.raster === false. Returns the image
 // (or pixel) node; with a frame it is the frame's child: node.parent is the frame.
+// The EXIF orientation of a JPEG or TIFF is applied unless o.rotate or o.mirror is given
+// (they win) or o.orient is false (places the file as stored).
 function axiImage(doc, o) {
   axiOrientCheck('axiImage', o);
   axiCmykGuard('axiImage', doc);
@@ -151,9 +155,10 @@ function axiImage(doc, o) {
   if (fit !== 'contain' && fit !== 'cover' && fit !== 'stretch') { throw new Error('axiImage: fit must be contain, cover or stretch'); }
   const framed = !!(o.radius || o.frame || fit === 'cover');
   if ((framed || fit === 'stretch') && !(o.w > 0 && o.h > 0)) { throw new Error('axiImage: fit ' + fit + ', radius and frame need both w and h'); }
+  const turn = axiOrientFor('axiImage', axiFilePath(o.path, 'axiImage'), o);
   const box = { x: o.x || 0, y: o.y || 0, w: o.w || 0, h: o.h || 0 };
   const frame = framed ? axiRect(doc, { x: box.x, y: box.y, w: box.w, h: box.h, radius: o.radius, frame: true }) : null;
-  const img = axiPlace(doc, o, box, frame);
+  const img = axiPlace(doc, Object.assign({}, o, turn), box, frame);
   if (o.name !== undefined) {
     axiName(img, o.name);
     if (frame) { axiName(frame, o.name + '-frame'); }
@@ -163,8 +168,8 @@ function axiImage(doc, o) {
 
 // Replace the picture in node (an image node, a pixel layer or the picture
 // frame holding one) with the file at path. Same pixel size as a pixel layer:
-// DocumentCommand.createReplaceBitmap in place (not when o.rotate or o.mirror is
-// set: the picture must be turned, so it is always re-placed). Otherwise the old picture is
+// DocumentCommand.createReplaceBitmap in place (not when the picture is turned, by
+// o.rotate, o.mirror or the EXIF orientation as in axiImage: it is then re-placed). Otherwise the old picture is
 // deleted and the new one placed into the same box and frame (fit 'cover' by
 // default, o.fit overrides), in front of its siblings. Returns the new node.
 function axiReplaceImage(doc, node, path, o) {
@@ -174,7 +179,6 @@ function axiReplaceImage(doc, node, path, o) {
   path = axiFilePath(path, 'axiReplaceImage');
   axiOrientCheck('axiReplaceImage', opts);
   axiCmykGuard('axiReplaceImage', doc);
-  const turned = !!(opts.rotate || opts.mirror);
   let n = node || doc.selection.nodes.first;
   if (!n) { throw new Error('axiReplaceImage: nothing selected; pass a node'); }
   if (n.pictureFrameEnabled && !n.isImageNode && !n.isRasterNode) {
@@ -186,6 +190,8 @@ function axiReplaceImage(doc, node, path, o) {
   const keepName = opts.name !== undefined ? opts.name : n.userDescription;
   const parent = n.parent;
   const inFrame = !!(parent && parent.pictureFrameEnabled);
+  const turn = axiOrientFor('axiReplaceImage', path, opts);
+  const turned = !!(turn.rotate || turn.mirror);
   const bm = Bitmap.loadFromFile(path, RasterFormat.RGBA8);
   doc.selection = n;
   if (!turned && n.isRasterNode && n.rasterWidth === bm.width && n.rasterHeight === bm.height) {
@@ -197,7 +203,7 @@ function axiReplaceImage(doc, node, path, o) {
   doc.selection = n;
   doc.deleteSelection();
   const target = parent && (inFrame || parent.isArtboardEnabled) ? parent : null;
-  const out = axiPlace(doc, { path: path, fit: opts.fit || (inFrame ? 'cover' : 'contain'), raster: opts.raster, focus: opts.focus, rotate: opts.rotate, mirror: opts.mirror }, box, target);
+  const out = axiPlace(doc, { path: path, fit: opts.fit || (inFrame ? 'cover' : 'contain'), raster: opts.raster, focus: opts.focus, rotate: turn.rotate, mirror: turn.mirror }, box, target);
   return axiName(out, keepName || undefined);
 }
 
@@ -341,7 +347,10 @@ function axiGradeTarget(doc, node) {
 // (non-destructive; delete the adjustment children to undo). spec keys, applied
 // in this order, all optional:
 //   exposure: EV, -20..20
-//   whiteBalance: {temp, tint} each -1..1 (temp + is warmer)
+//   whiteBalance: {temp, tint} each -1..1, 0 = neutral. temp + is warmer (red up, blue down),
+//     - is cooler; tint + goes toward green, - toward magenta. The warm side is steeper: about
+//     +19 red-minus-blue levels at +0.1 on grey but only -6 at -0.1, and + flattens above
+//     about +0.1 while - steepens toward -1. temp is rounded to 0.01: a smaller step changes nothing
 //   levels: {black, white, gamma, outBlack, outWhite}, 0..1 each, gamma 0..2 (1 = neutral)
 //   curves: [[x,y],...] or [{x,y},...] master curve, 0..1; or {master, r, g, b} point lists
 //   brightnessContrast: {brightness, contrast} -1..1

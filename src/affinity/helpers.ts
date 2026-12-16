@@ -4,6 +4,7 @@
 // user's file. It is the concatenation of:
 //   helpers-core.ts    colour, document, fonts, text, shapes, measure
 //   helpers-image.ts   image placement, replace, grade, looks
+//   helpers-orient.ts  EXIF orientation of placed pictures
 //   helpers-filter.ts  live filters, auto corrections, raster selections
 //   helpers-patch.ts   safe generative patch (guarded)
 //   helpers-photo.ts   bake filters, snapshots, straighten
@@ -29,6 +30,7 @@
 
 import { CORE_INDEX, CORE_SOURCE, type HelperInfo } from "./helpers-core.js";
 import { IMAGE_INDEX, IMAGE_INTERNAL, IMAGE_SOURCE } from "./helpers-image.js";
+import { ORIENT_INDEX, ORIENT_INTERNAL, ORIENT_SOURCE } from "./helpers-orient.js";
 import { FILTER_INDEX, FILTER_INTERNAL, FILTER_SOURCE } from "./helpers-filter.js";
 import { PATCH_INDEX, PATCH_INTERNAL, PATCH_SOURCE } from "./helpers-patch.js";
 import { PHOTO_INDEX, PHOTO_INTERNAL, PHOTO_SOURCE } from "./helpers-photo.js";
@@ -55,12 +57,12 @@ import { platformHelperSource } from "./platforms.js";
 export type { HelperInfo };
 
 /** Public helpers. Internal building blocks (axiStyled, axiStroke, ...) are not listed. */
-export const HELPER_INDEX: readonly HelperInfo[] = [...CORE_INDEX, ...IMAGE_INDEX, ...FILTER_INDEX, ...PATCH_INDEX, ...PHOTO_INDEX, ...REPAIR_INDEX,...ML_INDEX, ...LAYOUT_INDEX, ...NAMED_INDEX, ...QR_INDEX, ...VECTOR_INDEX, ...CLIP_INDEX, ...SHAPES_INDEX, ...ICONS_INDEX, ...TABLE_INDEX, ...VARIANTS_INDEX, ...CAROUSEL_INDEX, ...CHARTS_INDEX, ...CHARTS2_INDEX, ...SEAL_INDEX, ...BRAND_INDEX, ...PATTERN_INDEX, ...PRINT_INDEX];
+export const HELPER_INDEX: readonly HelperInfo[] = [...CORE_INDEX, ...IMAGE_INDEX, ...ORIENT_INDEX, ...FILTER_INDEX, ...PATCH_INDEX, ...PHOTO_INDEX, ...REPAIR_INDEX,...ML_INDEX, ...LAYOUT_INDEX, ...NAMED_INDEX, ...QR_INDEX, ...VECTOR_INDEX, ...CLIP_INDEX, ...SHAPES_INDEX, ...ICONS_INDEX, ...TABLE_INDEX, ...VARIANTS_INDEX, ...CAROUSEL_INDEX, ...CHARTS_INDEX, ...CHARTS2_INDEX, ...SEAL_INDEX, ...BRAND_INDEX, ...PATTERN_INDEX, ...PRINT_INDEX];
 
 /** Declared in HELPERS_SOURCE but deliberately absent from HELPER_INDEX. */
-export const INTERNAL_HELPERS: readonly string[] = ["axiStyled", "axiStroke", "axiSurface", "axiName", ...IMAGE_INTERNAL, ...FILTER_INTERNAL, ...PATCH_INTERNAL, ...PHOTO_INTERNAL, ...REPAIR_INTERNAL,...ML_INTERNAL, ...LAYOUT_INTERNAL, ...NAMED_INTERNAL, ...QR_INTERNAL, ...VECTOR_INTERNAL, ...CLIP_INTERNAL, ...SHAPES_INTERNAL, ...ICONS_INTERNAL, ...TABLE_INTERNAL, ...VARIANTS_INTERNAL, ...CAROUSEL_INTERNAL, ...CHARTS_INTERNAL, ...CHARTS2_INTERNAL, ...SEAL_INTERNAL, ...BRAND_INTERNAL, ...PATTERN_INTERNAL, ...PRINT_INTERNAL];
+export const INTERNAL_HELPERS: readonly string[] = ["axiStyled", "axiStroke", "axiSurface", "axiName", ...IMAGE_INTERNAL, ...ORIENT_INTERNAL, ...FILTER_INTERNAL, ...PATCH_INTERNAL, ...PHOTO_INTERNAL, ...REPAIR_INTERNAL,...ML_INTERNAL, ...LAYOUT_INTERNAL, ...NAMED_INTERNAL, ...QR_INTERNAL, ...VECTOR_INTERNAL, ...CLIP_INTERNAL, ...SHAPES_INTERNAL, ...ICONS_INTERNAL, ...TABLE_INTERNAL, ...VARIANTS_INTERNAL, ...CAROUSEL_INTERNAL, ...CHARTS_INTERNAL, ...CHARTS2_INTERNAL, ...SEAL_INTERNAL, ...BRAND_INTERNAL, ...PATTERN_INTERNAL, ...PRINT_INTERNAL];
 
-export const HELPERS_SOURCE: string = CORE_SOURCE + IMAGE_SOURCE + FILTER_SOURCE + PATCH_SOURCE + PHOTO_SOURCE + REPAIR_SOURCE +ML_SOURCE + LAYOUT_SOURCE + NAMED_SOURCE + QR_SOURCE + VECTOR_SOURCE + CLIP_SOURCE + SHAPES_SOURCE + ICONS_SOURCE + TABLE_SOURCE + VARIANTS_SOURCE + CAROUSEL_SOURCE + CHARTS_SOURCE + CHARTS2_SOURCE + SEAL_SOURCE + BRAND_SOURCE + PATTERN_SOURCE + PRINT_SOURCE + "\n" + platformHelperSource() + "\n";
+export const HELPERS_SOURCE: string = CORE_SOURCE + IMAGE_SOURCE + ORIENT_SOURCE + FILTER_SOURCE + PATCH_SOURCE + PHOTO_SOURCE + REPAIR_SOURCE +ML_SOURCE + LAYOUT_SOURCE + NAMED_SOURCE + QR_SOURCE + VECTOR_SOURCE + CLIP_SOURCE + SHAPES_SOURCE + ICONS_SOURCE + TABLE_SOURCE + VARIANTS_SOURCE + CAROUSEL_SOURCE + CHARTS_SOURCE + CHARTS2_SOURCE + SEAL_SOURCE + BRAND_SOURCE + PATTERN_SOURCE + PRINT_SOURCE + "\n" + platformHelperSource() + "\n";
 
 /**
  * Appends the helpers AFTER the user's source. Function declarations hoist, so

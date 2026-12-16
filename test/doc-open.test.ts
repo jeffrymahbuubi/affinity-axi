@@ -169,6 +169,7 @@ describe("doc open", () => {
     const r = await runCommand(cmds["doc open"], [af]);
     expect(r.code).toBe(2);
     expect(r.stdout).toContain("inside a hidden folder or file ('.work')");
+    expect(r.stdout).toContain("Affinity cannot read files inside a dot-folder: copy the file to a visible folder");
     expect(server.sessionsOpened()).toBe(0);
   });
 

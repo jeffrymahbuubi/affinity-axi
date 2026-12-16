@@ -3,8 +3,8 @@ summary: Export a document with a named preset to a path under the Desktop folde
 args[3]{name,required,description}:
   doc,yes,"session UUID, unique UUID prefix (8+ chars) or 'current'"
   preset,yes,exact preset name (see 'affinity-axi presets')
-  path,yes,output file path; must be inside the Desktop folder; {name} stands for the artboard name
-flags[18]{flag,default,description}:
+  path,yes,output file path inside the Desktop folder; a dot-folder such as .work/stage/ works (the file goes through a temp file on the Desktop); {name} stands for the artboard name
+flags[27]{flag,default,description}:
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --artboard,,export one artboard by name
   --all-artboards,,one file per artboard; <path> must contain {name}
@@ -14,20 +14,32 @@ flags[18]{flag,default,description}:
   --height,,output height in px (width follows the aspect ratio)
   --scale,,"output scale factor, e.g. 2 for @2x"
   --square,,"fit the longer side to <px> keeping the aspect ratio, e.g. 512"
+  --sizes,,"comma-separated pixel sizes, one file each, the longer side fitted like --square; the path needs {size}"
+  --densities,,"comma-separated Android densities (ldpi, mdpi, hdpi, xhdpi, xxhdpi, xxxhdpi), one file each at --base times the density factor; the path needs {density}"
+  --base,,"size in dp at mdpi for --densities (default 48, the launcher icon; 108 for an adaptive layer)"
   --max-kb,,"largest file size in KB; steps JPEG/WebP/PNG presets down, then size (to --min-scale)"
   --min-scale,,smallest size step for --max-kb as a fraction of the requested size (default 0.5)
-  --timeout,30000,export timeout in milliseconds; the export goes to a temp file next to the path and is renamed when done; on a timeout the target is untouched
+  --safe-zone,,"after a PNG export, check that every painted pixel is inside a centred circle: android-adaptive, pwa-maskable or a fraction of the shorter side (0-1); exit 1 when outside"
+  --svg-clean,,"SVG only: bake the artboard offset, write presentation attributes instead of style, drop the DOCTYPE and Affinity attributes; never changes the render; what could not be cleaned is reported"
+  --svg-no-background,,SVG only: also remove the artboard's fill rectangle (implies --svg-clean)
+  --svg-current-color,,SVG only: also write currentColor when the art has one colour (implies --svg-clean)
+  --timeout,30000,export timeout in milliseconds; the export goes to a temp file next to the path (on the Desktop when the path is in a dot-folder) and is renamed when done; on a timeout the target is untouched
   --no-alt,,skip the alt-text stub (saves one inventory call)
   --brand,,"brand kit: a .brand.json path or a name under ./brands/ (default $AFFINITY_AXI_BRAND, then ./brand.json)"
   --creator,,credit to embed as XMP dc:Creator (default: the brand kit's credit.creator); needs exiftool
   --copyright,,rights text to embed as XMP dc:Rights with the copyright flag set (needs --creator or a kit creator)
   --keep-metadata,,"keep the metadata Affinity writes (XMP: account name, history, dates; in JPEG also EXIF and IPTC); default strips it"
+  --brief,,"print one line per written file (bytes, pixel size, first 16 hex characters of its sha256, path); no doc block, attempts, alt or help lines"
+  --quiet,,same as --brief
   --help,,show this help
-examples[4]:
+examples[7]:
   affinity-axi export current PNG ~/Desktop/logo.png
   affinity-axi export current PNG ~/Desktop/out/{name}.png --all-artboards
   affinity-axi export current PNG ~/Desktop/og@2x.png --artboard og --scale 2
   affinity-axi export current "JPEG (High quality)" ~/Desktop/ad.jpg --artboard ad-300x250 --max-kb 150
+  affinity-axi export current PNG ~/Desktop/icons/icon-{size}.png --artboard maskable --sizes 192,512
+  affinity-axi export current PNG ~/Desktop/res/mipmap-{density}/ic_launcher_{name}.png --all-artboards --densities mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi --base 108
+  affinity-axi export current "SVG (for export)" ~/Desktop/icons/{name}.svg --all-artboards --svg-clean --svg-no-background --svg-current-color
 output[4]:
   doc: <uuid>
   preset: PNG

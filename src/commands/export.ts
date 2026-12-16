@@ -23,18 +23,22 @@ import {
   type Attempt,
 } from "../affinity/export-budget.js";
 import { decodePngAlpha, safeCircle, type SafeResult } from "../affinity/png-alpha.js";
-import { pageRows, pagesReport } from "../affinity/export-pages.js";
-import { requireUnderDesktop, requireVisible, shown, userPath } from "../affinity/paths.js";
+import { pageFilesFor, pageRows, pagesReport } from "../affinity/export-pages.js";
+import { cleanSvgFile } from "../affinity/svg-clean-file.js";
+import type { SvgCleanReport } from "../affinity/svg-clean.js";
+import { dropStaged, stagedPairs, stagingReason, sweepStaged, type BeforeLand } from "../affinity/stage.js";
+import { requireUnderDesktop, shown, userPath } from "../affinity/paths.js";
 import { aiSpecFor, COPYRIGHT_FLAG, creditFor, CREATOR_FLAG, finalizeFile, KEEP_FLAG, tagExports, type MetaOutcome, type MetaSpec } from "../affinity/metadata.js";
 import { APP_INFO, EXPORT, LIST_DOCUMENTS, LIST_PRESETS } from "../affinity/scripts.js";
 import { AxiError, UsageError } from "../output/errors.js";
 import { helpBlock } from "../output/suggest.js";
 import { emitKV, emitList, print } from "../output/toon.js";
 import { BASE_FLAG, DENSITIES_FLAG, parseSafeZone, parseSizePlan, probePath, SAFE_ZONE_FLAG, safePairs, sizedTargets, SIZES_FLAG, sizesReport, type SizedTarget } from "./export-sizes.js";
+import { parseSvgClean, SVG_CLEAN_FLAGS, svgCleanTags } from "./export-svg.js";
 import { briefFlags, briefLine, briefList, isBrief } from "./brief.js";
 import type { ConnectFn, DocInfo } from "../mcp/types.js";
 import { callJson } from "./run.js";
-import { afterTimeout, altStubs, artboardTargets, BIN, EXPORT_TIMEOUT_MS, parseExportTimeout, planArea, readBytes, recordExports, report, runScript, settleExport, tempNameFor, type Target, type Written } from "./export-parts.js";
+import { afterTimeout, altStubs, artboardTargets, BIN, EXPORT_TIMEOUT_MS, parseExportTimeout, planArea, readBytes, recordExports, report, runScript, settleExport, workNameFor, type Target, type Written } from "./export-parts.js";
 
 const SIZE_EXTS = [".png", ".jpg", ".jpeg", ".webp"];
 
@@ -78,7 +82,7 @@ export function makeExport(connect: ConnectFn): CommandModule {
       args: [
         { name: "doc", required: true, description: "session UUID, unique UUID prefix (8+ chars) or 'current'" },
         { name: "preset", required: true, description: "exact preset name (see 'affinity-axi presets')" },
-        { name: "path", required: true, description: "output file path; must be inside the Desktop folder; {name} stands for the artboard name" },
+        { name: "path", required: true, description: "output file path inside the Desktop folder; a dot-folder such as .work/stage/ works (the file goes through a temp file on the Desktop); {name} stands for the artboard name" },
       ],
       flags: [
         { name: "url", type: "string", description: "Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)" },
@@ -96,7 +100,8 @@ export function makeExport(connect: ConnectFn): CommandModule {
         { ...MAX_KB_FLAG },
         { ...MIN_SCALE_FLAG },
         { ...SAFE_ZONE_FLAG },
-        { name: "timeout", type: "string", default: String(EXPORT_TIMEOUT_MS), description: "export timeout in milliseconds; the export goes to a temp file next to the path and is renamed when done; on a timeout the target is untouched" },
+        ...SVG_CLEAN_FLAGS,
+        { name: "timeout", type: "string", default: String(EXPORT_TIMEOUT_MS), description: "export timeout in milliseconds; the export goes to a temp file next to the path (on the Desktop when the path is in a dot-folder) and is renamed when done; on a timeout the target is untouched" },
         { ...NO_ALT_FLAG },
         BRAND_FLAG,
         CREATOR_FLAG,
@@ -111,19 +116,20 @@ export function makeExport(connect: ConnectFn): CommandModule {
         'affinity-axi export current "JPEG (High quality)" ~/Desktop/ad.jpg --artboard ad-300x250 --max-kb 150',
         "affinity-axi export current PNG ~/Desktop/icons/icon-{size}.png --artboard maskable --sizes 192,512",
         "affinity-axi export current PNG ~/Desktop/res/mipmap-{density}/ic_launcher_{name}.png --all-artboards --densities mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi --base 108",
+        'affinity-axi export current "SVG (for export)" ~/Desktop/icons/{name}.svg --all-artboards --svg-clean --svg-no-background --svg-current-color',
       ],
     },
     async run(parsed: Parsed): Promise<number> {
       const [ref, preset, rawPath] = parsed.positionals as [string, string, string];
       const template = userPath(rawPath);
       const probe = probePath(template).split("{name}").join("x");
-      requireVisible(probe, "export path");
       const plan = planArea(parsed, rawPath);
       const sizes = parseSizePlan(parsed, rawPath);
       const safe = parseSafeZone(parsed, rawPath, plan.mode === "all");
       const size = parseSizeFlags(parsed);
       const budget = budgetFor(parsed);
       const timeoutMs = parseExportTimeout(parsed);
+      const svgOpts = parseSvgClean(parsed, template);
       const wantAlt = parsed.flags["no-alt"] !== true;
       const brandPath = resolveBrandRef(typeof parsed.flags["brand"] === "string" ? parsed.flags["brand"] : undefined, process.env, process.cwd());
       const keep = parsed.flags["keep-metadata"] === true;
@@ -147,6 +153,9 @@ export function makeExport(connect: ConnectFn): CommandModule {
       const budgeted = new Map<string, Attempt[]>();
       const finished = new Map<string, MetaOutcome>();
       let alts: Array<string | null> | null = null;
+      let staged = false; // some target went through a Desktop temp file
+      const leftovers: string[] = [];
+      const cleaned = new Map<string, SvgCleanReport>(); // by final target path; the last run of a path wins
       let pages: string[] | null = null; // page files of a multi-page document, instead of the asked path
       try {
         const presets = await callJson<string[]>(client, LIST_PRESETS, "listing export presets");
@@ -183,17 +192,30 @@ export function makeExport(connect: ConnectFn): CommandModule {
         const full: MetaSpec = { ...spec, ai: aiSpecFor(doc.uuid, doc.path) };
         const finish = (path: string): void => void finished.set(path, finalizeFile(path, full));
         const pageMode = plan.mode === "whole" || plan.mode === "spread" ? plan.mode : null;
-        // Runs one export script into a sibling temp file, then renames it onto `path`; a timeout never touches `path`.
-        // On a multi-page document Affinity writes <tmpstem>_<k><ext>; those pages are renamed to <stem>_<k><ext>.
+        // --svg-clean runs on each finished work file before it moves, so every size read afterwards is the cleaned file's.
+        const beforeLand: BeforeLand | undefined = svgOpts ? (file, info) => void cleaned.set(info.target, cleanSvgFile(file, svgOpts)) : undefined;
+        // Runs one export script into a work file (a sibling temp, or a Desktop temp for a dot-folder target), then
+        // moves it onto `path`; a timeout never touches `path`. On a multi-page document Affinity writes
+        // <tmpstem>_<k><ext>; those pages land as <stem>_<k><ext>.
         const exportTo = async (build: (out: string) => string, path: string, what: string): Promise<string[] | null> => {
-          const tmp = tempNameFor(path);
+          const isStaged = stagingReason(path, app.desktop) !== null;
+          if (isStaged && !staged) {
+            staged = true;
+            leftovers.push(...sweepStaged(app.desktop).stuck);
+          }
+          const tmp = workNameFor(path, app.desktop);
           const started = Date.now();
           try {
             await runScript(client, build(tmp), what, { timeoutMs });
           } catch (err) {
-            throw afterTimeout(err, path, tmp, pageMode, started, timeoutMs);
+            const out = afterTimeout(err, path, tmp, pageMode, started, timeoutMs);
+            if (!(out instanceof AxiError && /^timeout: /.test(out.message))) {
+              dropStaged([tmp, ...(pageMode === null ? [] : pageFilesFor(tmp, started))]);
+            }
+            throw out;
           }
-          return settleExport(tmp, path, pageMode, started);
+          // Outside the cleanup above: when the move fails, the finished file stays at the path the error names.
+          return settleExport(tmp, path, pageMode, started, { before: beforeLand, leftovers });
         };
         const pageError = (files: string[]): UsageError =>
           new UsageError(
@@ -268,6 +290,8 @@ export function makeExport(connect: ConnectFn): CommandModule {
 
       if (pages !== null) {
         const tags = tagExports(doc.uuid, pages, spec, pages.map((p) => finished.get(p)!), doc.path);
+        tags.push(...svgCleanTags([...cleaned].map(([path, report]) => ({ path, report }))));
+        if (staged) tags.push(...stagedPairs(leftovers));
         const rows = pageRows(pages);
         recordExports(doc, plan, preset, rows, tags.some(([k]) => k === "provenance"));
         if (isBrief(parsed)) {
@@ -279,6 +303,8 @@ export function makeExport(connect: ConnectFn): CommandModule {
 
       // The files are final (stripped, credited, labelled); the sidecars and the note come next, then measure what is on disk.
       const tags = tagExports(doc.uuid, targets.map((t) => t.path), spec, targets.map((t) => finished.get(t.path)!), doc.path);
+      tags.push(...svgCleanTags([...cleaned].map(([path, report]) => ({ path, report }))));
+      if (staged) tags.push(...stagedPairs(leftovers));
       const provenance = tags.some(([k]) => k === "provenance");
       let safeResult: SafeResult | null = null;
       let safePath = "";

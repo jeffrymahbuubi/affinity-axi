@@ -1,10 +1,12 @@
 command: affinity-axi assets
 summary: Offline: list saved .af files with a manifest under a directory (newest first)
-flags[2]{flag,default,description}:
+flags[3]{flag,default,description}:
   --dir,,directory to scan (default: the current directory; depth 6)
+  --scrub,,"rewrite every manifest found so its paths are relative or ~-based (no home directory); offline, the .af files are not touched"
   --help,,show this help
-examples[2]:
+examples[3]:
   affinity-axi assets
   affinity-axi assets --dir ~/Desktop/campaign
+  affinity-axi assets --scrub --dir ~/Desktop/campaign
 output[1]:
   assets[1]{file,madeBy,saved,fresh}:

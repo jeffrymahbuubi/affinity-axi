@@ -12,6 +12,8 @@ export const PRESET_WEBP = "WebP (High Quality)";
 export const DEFAULT_MARK = "mark";
 export const DEFAULT_OG = "og";
 export const DEFAULT_X = "x-card";
+export const DEFAULT_APPLE = "apple";
+export const DEFAULT_SVG_NAME = "icon.svg";
 
 export interface BoardRef {
   index: number;
@@ -24,7 +26,11 @@ export interface WebFlags {
   og: string;
   x: string;
   /** True when the user passed the flag, so a missing board is an error rather than a skip. */
-  explicit: { mark: boolean; og: boolean; x: boolean };
+  explicit: { mark: boolean; og: boolean; x: boolean; apple?: boolean };
+  /** Artboard for apple-touch-icon.png (default DEFAULT_APPLE); used only when it exists. */
+  apple?: string;
+  /** File name of the SVG favicon (default DEFAULT_SVG_NAME). */
+  svgName?: string;
   responsive: string[];
   noFavicons: boolean;
   spread: number;
@@ -54,7 +60,7 @@ export interface Written {
 }
 
 export interface Pick {
-  kind: "mark" | "og" | "x" | "responsive";
+  kind: "mark" | "og" | "x" | "responsive" | "apple";
   board: BoardRef;
 }
 
@@ -93,6 +99,21 @@ function findBoard(boards: BoardRef[], want: string): BoardRef[] {
   const exact = boards.filter((b) => b.name === want);
   if (exact.length > 0) return exact;
   return boards.filter((b) => b.name.toLowerCase() === want.toLowerCase());
+}
+
+/** Validates --svg-name offline; returns the name. */
+export function checkSvgName(name: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.svg$/i.test(name)) {
+    throw new UsageError(`invalid --svg-name '${name}'`, "use a plain file name ending in .svg, e.g. --svg-name favicon.svg");
+  }
+  return name;
+}
+
+/** True when the apple pick may be used: natural size unknown or square. */
+export function appleUsable(pick: Pick | undefined, natural: ReadonlyMap<number, Dim>): boolean {
+  if (!pick) return false;
+  const d = natural.get(pick.board.index);
+  return d === undefined || d.width === d.height;
 }
 
 /** Validates --responsive names offline: non-empty, unique, no clash with a role or a fixed file stem. */
@@ -138,6 +159,15 @@ export function selectBoards(boards: BoardRef[], flags: WebFlags): { picks: Pick
       throw new UsageError(`no artboard named '${r.name}' for ${r.flag}`, listing);
     } else skipped.push(`${r.kind === "x" ? DEFAULT_X : r.kind} (no artboard named '${r.name}')`);
   }
+  if (!flags.noFavicons) {
+    const name = flags.apple ?? DEFAULT_APPLE;
+    const listed = flags.responsive.some((r) => r.toLowerCase() === name.toLowerCase());
+    if (!(listed && !flags.explicit.apple)) {
+      const b = one(name, "apple");
+      if (b) picks.push({ kind: "apple", board: b });
+      else if (flags.explicit.apple) throw new UsageError(`no artboard named '${name}' for --apple`, listing);
+    }
+  }
   for (const name of flags.responsive) {
     const b = one(name, "responsive");
     if (!b) throw new UsageError(`no artboard named '${name}' for --responsive`, listing);
@@ -159,14 +189,19 @@ export function planJobs(
 ): { jobs: Job[]; skipped: string[] } {
   const { picks, skipped } = selectBoards(boards, flags);
   const jobs: Job[] = [];
+  const applePick = picks.find((p) => p.kind === "apple");
+  const touch = applePick && appleUsable(applePick, natural) ? applePick.board : undefined;
   for (const p of picks) {
     const area = areaOf(flags.spread, p.board);
     const art = p.board.name;
     if (p.kind === "mark") {
       for (const f of FAVICON_PNGS) {
-        jobs.push({ role: f.role, file: f.file, artboard: art, preset: PRESET_PNG, area, size: { width: f.edge, height: f.edge } });
+        const b = f.file === "apple-touch-icon.png" && touch ? touch : p.board;
+        jobs.push({ role: f.role, file: f.file, artboard: b.name, preset: PRESET_PNG, area: areaOf(flags.spread, b), size: { width: f.edge, height: f.edge } });
       }
-      jobs.push({ role: "icon", file: "icon.svg", artboard: art, preset: PRESET_SVG, area, size: null });
+      jobs.push({ role: "icon", file: flags.svgName ?? DEFAULT_SVG_NAME, artboard: art, preset: PRESET_SVG, area, size: null });
+    } else if (p.kind === "apple") {
+      continue;
     } else if (p.kind === "og") {
       jobs.push({ role: "og", file: "og.png", artboard: art, preset: PRESET_PNG, area, size: null });
     } else if (p.kind === "x") {
@@ -253,7 +288,8 @@ const has = (files: Written[], name: string): boolean => files.some((f) => f.fil
 export function headHtml(files: Written[], href: string): string {
   const url = (f: string): string => esc(href + f);
   const lines: string[] = [];
-  if (has(files, "icon.svg")) lines.push(`<link rel="icon" type="image/svg+xml" href="${url("icon.svg")}">`);
+  const svg = files.find((f) => f.role === "icon" && /\.svg$/i.test(f.file)) ?? files.find((f) => f.file === DEFAULT_SVG_NAME);
+  if (svg) lines.push(`<link rel="icon" type="image/svg+xml" href="${url(svg.file)}">`);
   if (has(files, "favicon-32.png")) lines.push(`<link rel="icon" type="image/png" sizes="32x32" href="${url("favicon-32.png")}">`);
   if (has(files, "favicon-16.png")) lines.push(`<link rel="icon" type="image/png" sizes="16x16" href="${url("favicon-16.png")}">`);
   if (has(files, "apple-touch-icon.png")) lines.push(`<link rel="apple-touch-icon" href="${url("apple-touch-icon.png")}">`);

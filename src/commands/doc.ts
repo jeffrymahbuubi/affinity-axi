@@ -147,8 +147,14 @@ function makeNew(connect: ConnectFn): CommandModule {
         { name: "units", type: "string", default: "px", values: ["px", "mm", "pt"], description: "size units" },
         { name: "dpi", type: "string", description: "resolution (default 72 for px, 300 for mm/pt)" },
         { name: "transparent", type: "boolean", description: "transparent background, so PNG exports keep alpha (cut-outs, stickers, logos)" },
-        { name: "scratch", type: "boolean", description: "mark the document as scratch: doc close --mine drops it without saving" },
         URL_FLAG,
+      ],
+      removed: [
+        {
+          name: "scratch",
+          since: "0.6.0",
+          instead: "drop the flag; save the document with 'affinity-axi doc save' before doc close, or close it in Affinity with Don't Save",
+        },
       ],
       examples: [
         "affinity-axi doc new --width 1920 --height 1080",
@@ -169,7 +175,6 @@ function makeNew(connect: ConnectFn): CommandModule {
       const dpi = positiveFlag(parsed, "dpi", { fallback: units === "px" ? 72 : 300, example: "72" });
 
       const transparent = parsed.flags["transparent"] === true;
-      const scratch = parsed.flags["scratch"] === true;
       const client = await connect({ url: urlFlag(parsed) });
       let info: { uuid: string; title: string; dirty: boolean; units: string; width: number; height: number; dpi: number; transparent: boolean };
       try {
@@ -177,7 +182,7 @@ function makeNew(connect: ConnectFn): CommandModule {
       } finally {
         client.close();
       }
-      markOwned([info.uuid], "doc new", { scratch });
+      markOwned([info.uuid], "doc new");
       const uuid8 = info.uuid.slice(0, 8);
       print(
         [
@@ -187,14 +192,12 @@ function makeNew(connect: ConnectFn): CommandModule {
             ["units", info.units],
             ["dirty", info.dirty],
             ["transparent", info.transparent === true],
-            ...(scratch ? ([["scratch", true]] as Array<[string, unknown]>) : []),
           ]),
           helpBlock([
             `${BIN} run <script.js> --args '{"uuid":"${uuid8}"}'   # draw into it`,
             `${BIN} render ${uuid8}`,
             ...(info.transparent === true ? [`${BIN} export ${uuid8} PNG <path-under-Desktop>.png   # keeps alpha`] : []),
             `${BIN} doc save ${uuid8} <path-under-Desktop>.af   # needed before it can be closed`,
-            ...(scratch ? [`${BIN} doc close ${uuid8} --discard   # scratch: drop it without saving`] : []),
           ]),
         ].join("\n"),
       );
@@ -222,7 +225,7 @@ function makeSave(connect: ConnectFn): CommandModule {
       if (!path.toLowerCase().endsWith(".af")) {
         throw new UsageError(`save path must end in .af: ${shown(path)}`, `example: ${BIN} doc save ${ref} ~/Desktop/work.af`);
       }
-      requireVisible(path, "save path");
+      requireVisible(path, "save path", undefined, "save");
 
       // Offline guard: a hand-edited .af is never overwritten without --force.
       // The document's own path is not known yet, so only the stale verdict
@@ -301,23 +304,27 @@ function makeClose(connect: ConnectFn): CommandModule {
   return {
     spec: {
       name: "doc close",
-      summary: "Close a document; unsaved ones only with --discard, and only when affinity-axi created them",
+      summary:
+        "Close a document that has no unsaved changes (doc save it first); --mine closes every clean document affinity-axi created from this folder",
       args: [{ name: "doc", required: false, description: "session UUID, unique UUID prefix (8+ chars) or 'current'; not with --mine" }],
       flags: [
         {
-          name: "discard",
-          type: "boolean",
-          description: "close an unsaved document affinity-axi created without keeping it: it is saved to a throwaway file on the Desktop, closed, and the file is deleted",
-        },
-        {
           name: "mine",
           type: "boolean",
-          description: "close every open document affinity-axi created from this folder: clean ones are closed, --scratch ones dropped, other unsaved ones kept unless --discard",
+          description: "close every open document affinity-axi created from this folder that has no unsaved changes; unsaved ones are kept and listed",
         },
         URL_FLAG,
         ...briefFlags("accepted for loops; the output is already the one closed: line"),
       ],
-      examples: ["affinity-axi doc close 70E876CB", "affinity-axi doc close 70E876CB --discard", "affinity-axi doc close --mine"],
+      removed: [
+        {
+          name: "discard",
+          since: "0.6.0",
+          instead:
+            "save it first with 'affinity-axi doc save <doc> <path-under-Desktop>.af', then doc close <doc>; or close it in Affinity with Don't Save",
+        },
+      ],
+      examples: ["affinity-axi doc close 70E876CB", "affinity-axi doc close --mine"],
     },
     run: (parsed: Parsed): Promise<number> => runClose(parsed, connect),
   };

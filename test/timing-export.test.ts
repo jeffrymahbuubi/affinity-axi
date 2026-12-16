@@ -1,4 +1,4 @@
-// The shared exporters time their leaf steps when given a RecordTimer (exportDoc, exportTo, discardDoc).
+// The shared exporters time their leaf steps when given a RecordTimer (exportDoc, exportTo).
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { exportDoc } from "../src/commands/fill-export.js";
-import { discardDoc, exportTo } from "../src/commands/finish.js";
+import { exportTo } from "../src/commands/finish.js";
 import { RecordTimer } from "../src/commands/timing.js";
 import type { AffinityClient } from "../src/mcp/types.js";
 import { fakeConnect } from "./fake-mcp/client.js";
@@ -110,30 +110,5 @@ describe("exportTo timing", () => {
     await exportTo(client, UUID, { preset: "PNG", path: join(out, "x.png"), timeoutMs: 20000, timer });
     expect(names(timer)).toEqual(["export", "meta"]);
     await exportTo(client, UUID, { preset: "PNG", path: join(out, "y.png"), timeoutMs: 20000 });
-  });
-});
-
-describe("discardDoc timing", () => {
-  it("a dirty document records discard-close twice and discard-save once", async () => {
-    let closes = 0;
-    server.onScript("affinity-axi:doc-close", () => JSON.stringify({ status: ++closes === 1 ? "dirty" : "closed", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", (script) => {
-      const path = quoted(script, "outPath");
-      writeFileSync(path, "af");
-      return JSON.stringify({ status: "saved", uuid: UUID, path, dirty: false });
-    });
-    const timer = new RecordTimer();
-    const r = await discardDoc(client, root, UUID, timer);
-    expect(r.status).toBe("discarded");
-    const by = Object.fromEntries(timer.steps().map((s) => [s.name, s.calls]));
-    expect(by).toEqual({ "discard-close": 2, "discard-save": 1 });
-  });
-
-  it("a clean document records one discard-close; no timer still works", async () => {
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: UUID }));
-    const timer = new RecordTimer();
-    expect((await discardDoc(client, root, UUID, timer)).status).toBe("closed");
-    expect(timer.steps()).toEqual([{ name: "discard-close", ms: expect.any(Number), calls: 1 }]);
-    expect((await discardDoc(client, root, UUID)).status).toBe("closed");
   });
 });

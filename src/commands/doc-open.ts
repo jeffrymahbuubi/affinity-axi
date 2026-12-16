@@ -52,7 +52,7 @@ function afPath(raw: string): string {
   // doc info and doc note share this and only read the manifest offline; the
   // hidden check applies to them too, since Affinity can never have saved a
   // .af inside a hidden folder.
-  requireVisible(path, "path");
+  requireVisible(path, "path", undefined, "read");
   return path;
 }
 

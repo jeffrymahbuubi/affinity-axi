@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { parseArgs, positiveFlag, validFlagsHint } from "../src/cli/args.js";
+import { renderHelp } from "../src/cli/help.js";
 import type { CommandSpec } from "../src/cli/spec.js";
 import { UsageError } from "../src/output/errors.js";
 
@@ -167,5 +168,38 @@ describe("positiveFlag", () => {
 
   it("rejects a boolean flag value", () => {
     expect(() => positiveFlag({ positionals: [], help: false, flags: { x: true } }, "x", { example: "3" })).toThrow(/invalid --x 'true'/);
+  });
+});
+
+describe("parseArgs: removed flags", () => {
+  const withRemoved: CommandSpec = {
+    ...SPEC,
+    name: "x",
+    removed: [{ name: "discard", since: "0.6.0", instead: "save it instead" }],
+  };
+
+  it("a removed flag is a UsageError with the since version and the instead text", () => {
+    const e = usage(["a", "--discard"], withRemoved);
+    expect(e.exitCode).toBe(2);
+    expect(e.message).toBe("--discard was removed in 0.6.0 for 'x'");
+    expect(e.suggestion).toBe("save it instead");
+  });
+
+  it("the --name=value form is caught too", () => {
+    expect(usage(["a", "--discard=1"], withRemoved).message).toBe("--discard was removed in 0.6.0 for 'x'");
+  });
+
+  it("a live flag of the same name wins", () => {
+    const spec: CommandSpec = { ...withRemoved, flags: [...SPEC.flags, { name: "discard", type: "boolean", description: "d" }] };
+    expect(parseArgs(["a", "--discard"], spec).flags["discard"]).toBe(true);
+  });
+
+  it("validFlagsHint and renderHelp do not show it", () => {
+    expect(validFlagsHint(withRemoved)).not.toMatch(/discard/);
+    expect(renderHelp("tool", withRemoved)).not.toMatch(/discard/);
+  });
+
+  it("a spec without removed behaves as before", () => {
+    expect(usage(["a", "--discard"]).message).toBe("unknown flag --discard for 'demo go'");
   });
 });

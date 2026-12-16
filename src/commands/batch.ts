@@ -34,12 +34,11 @@ import { DOC_CLOSE, DOC_SAVE } from "./doc.js";
 import { callJson, listDocs, logRun, replayFlags, runDocuments } from "./run.js";
 import { BATCH_RESERVED, deriveKeys, keyRenames, loadRecords, reservedFields, type DataRecord } from "./batch-data.js";
 import { FatalRecord } from "./fill-parts.js";
-import { enterRun } from "./recover.js";
 import { checkExportTarget, exportTo, reportedUuid, requirePreset } from "./finish.js";
 import { recordExports, type ExportCtx } from "./fill-export.js";
 import { extFor } from "../affinity/fill-script.js";
 import {
-  cleanOutDir, discardOrFatal, exportPath, filesExist, handleStrays, joinNotes, leftoverNote, logGenerative, oneLine, ownIfNew, recoverRecord, ROW_FIELDS, strayDocs,
+  cleanOutDir, closeStage, exportPath, filesExist, handleStrays, joinNotes, KEEP_OPEN_LIMIT, landRecord, logGenerative, oneLine, openStage, ownIfNew, recoverRecord, ROW_FIELDS, strayDocs,
   type Cleaned, type Ctx, type Row,
 } from "./batch-parts.js";
 
@@ -67,11 +66,12 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
   c.timer = t;
   const row = (status: Row["status"], doc: string | undefined, note: string): Row => {
     const ms = Date.now() - started;
+    if (status === "ok" && doc) c.okDocs.add(doc.toUpperCase());
     return { key, status, doc: doc ? doc.slice(0, 8) : "", ms, note: oneLine(note), timer: t, ...(c.timing ? { steps: t.cell(ms) } : {}) };
   };
 
-  const outBase = c.outDir === undefined ? undefined : join(c.outDir, key);
-  const args = { ...rec, key, index, outDir: c.outDir, outBase };
+  const outBase = c.workDir === undefined ? undefined : join(c.workDir, key);
+  const args = { ...rec, key, index, outDir: c.workDir, outBase };
   let script = injectArgs(c.source, JSON.stringify(args));
   if (c.brand) script = injectBrand(script, c.brand.kit);
   if (c.helpers) script = withHelpers(script);
@@ -97,6 +97,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     // The call may have reached Canva AI before failing: log it anyway.
     if (c.hits.length > 0) logGenerative(c, args, "error", "", undefined);
     logRecord("error", "", null);
+    if (c.stage) c.stage.keep = true; // Affinity may still write into the stage folder
     throw new FatalRecord(`call failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   const outcome = classify(result);
@@ -116,22 +117,34 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     if (uuid) c.known.add(uuid.toUpperCase());
     for (const d of listing?.documents ?? []) c.known.add(d.uuid.toUpperCase());
   }
-  if (c.outDir !== undefined) {
-    const outDir = c.outDir;
-    const done = t.runSync("clean", () => cleanOutDir(outDir, started, c.credit, c.cleaned.seen));
+  let moveError: string | undefined;
+  if (c.workDir !== undefined) {
+    const workDir = c.workDir;
+    const done = t.runSync("clean", () => cleanOutDir(workDir, started, c.credit, c.cleaned.seen));
     c.cleaned.n += done.filter((o) => o.kind !== null && o.error === undefined).length;
     const meta = metadataNote(done);
     if (meta !== null) notes.push(`metadata: ${meta}`);
+    const landed = landRecord(c);
+    notes.push(...landed.notes);
+    moveError = landed.error;
   }
   if (c.hits.length > 0) {
     const n = logGenerative(c, args, outcome.kind, text, current);
     if (n) notes.push(n);
   }
+  // After the provenance log: a failed move must not hide that the record called generative AI.
+  if (moveError !== undefined) {
+    if (uuid) {
+      c.leftOpen.push(uuid);
+      ownIfNew(c, uuid);
+    }
+    return row("failed", uuid, joinNotes([`moving the files to --out-dir failed: ${moveError}`, ...notes]));
+  }
 
   if (outcome.kind !== "ok") {
     // A failed record may have left a document open: diff the listing against what was open before.
     const strays = strayDocs(c.known, listing ?? (await t.run("list", () => listDocs(c.client))), uuid);
-    notes.push(...(await handleStrays(c, strays)));
+    notes.push(...handleStrays(c, strays));
     if (!uuid && strays.length === 1) uuid = strays[0]!.uuid;
   }
 
@@ -151,7 +164,7 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     return row("ok", uuid, joinNotes(notes));
   }
   if (!uuid) {
-    const todo = c.saveDir !== undefined ? "saved or closed" : "exported or discarded";
+    const todo = c.saveDir !== undefined ? "saved or closed" : "exported";
     return row("failed", undefined, joinNotes([`no document UUID in the output, so it cannot be ${todo}; log JSON.stringify({uuid: String(doc.sessionUuid)})`, ...notes]));
   }
   const docId = uuid;
@@ -185,8 +198,9 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
   if (c.exportTo !== undefined) {
     const path = exportPath(c, key);
     try {
-      const done = await exportTo(c.client, uuid, { preset: c.exportTo.preset, path, timeoutMs: c.timeoutMs, timer: t, ...(c.exportTo.width !== undefined ? { width: c.exportTo.width } : {}), ...(c.brand ? { brand: c.brand } : {}) });
+      const done = await exportTo(c.client, uuid, { preset: c.exportTo.preset, path, timeoutMs: c.timeoutMs, timer: t, sweep: false, ...(c.desktop !== undefined ? { desktop: c.desktop } : {}), ...(c.exportTo.width !== undefined ? { width: c.exportTo.width } : {}), ...(c.brand ? { brand: c.brand } : {}) });
       c.exported++;
+      if (done.leftover !== null && c.stage) c.stage.leftovers.push(done.leftover);
       c.cleaned.seen.set(path, statSync(path).mtimeMs);
       notes.push(done.note);
       if (done.metaNote !== null) notes.push(`metadata: ${done.metaNote}`);
@@ -196,18 +210,6 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
       const where = afPath !== undefined ? `saved ${shown(afPath)}; ` : "";
       return left(row("failed", uuid, joinNotes([`${where}export failed: ${err.message}; left open`, ...notes])));
     }
-  }
-  if (c.discard) {
-    if (c.preexisting.has(uuid.toUpperCase())) return row("failed", uuid, joinNotes(["the record's document was open before the batch started; not discarded", ...notes]));
-    const res = await discardOrFatal(c, uuid);
-    if (res.status === "failed") return left(row("failed", uuid, joinNotes([res.message, ...notes])));
-    if (res.status === "missing") notes.push("document already gone");
-    else {
-      c.discarded++;
-      notes.push("discarded");
-      if (res.status === "discarded" && res.leftover) notes.push(leftoverNote(res.leftover));
-    }
-    return row("ok", uuid, joinNotes(notes));
   }
   if (afPath === undefined) {
     ownIfNew(c, uuid);
@@ -223,8 +225,8 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
   return row("ok", uuid, joinNotes(notes));
 }
 
-/** True when an ok record's document is saved, exported or discarded, so its uuid must be known. */
-const needsDoc = (c: Ctx): boolean => c.saveDir !== undefined || c.exportTo !== undefined || c.discard;
+/** True when an ok record's document is saved or exported, so its uuid must be known. */
+const needsDoc = (c: Ctx): boolean => c.saveDir !== undefined || c.exportTo !== undefined;
 
 const exportCtx = (c: Ctx): ExportCtx => ({ client: c.client, outDir: c.outDir ?? "", timeoutMs: c.timeoutMs, preset: c.exportTo?.preset, ext: c.exportTo?.ext, allBoards: false, brand: c.brand, budget: undefined, timer: c.timer });
 
@@ -242,10 +244,10 @@ export function make(connect: ConnectFn): CommandModule {
         { name: "allow-generative", type: "boolean", description: "allow generative Canva AI APIs in the template (uses AI credits; logs provenance per record)" },
         { name: "allow-blocking", type: "boolean", description: "run even if the template calls close()/closeAsync() or loads /dialog.js" },
         { name: "save-dir", type: "string", description: "folder under Desktop: after each record, save its document as <dir>/<key>.af and close it" },
-        { name: "out-dir", type: "string", description: "folder under Desktop passed as ARGS.outDir; ARGS.outBase = <outDir>/<key> (the template exports itself)" },
+        { name: "out-dir", type: "string", description: "folder under Desktop passed as ARGS.outDir; ARGS.outBase = <outDir>/<key> (the template exports itself); for a dot-folder ARGS.outDir is a temp folder on the Desktop and the files are moved after each record" },
         { name: "export", type: "string", description: "after each ok record, export its document with this preset as <out-dir>/<key>.<ext> (needs --out-dir; see: affinity-axi presets)" },
         { name: "width", type: "string", description: "with --export: output width in px (height follows)" },
-        { name: "discard", type: "boolean", description: "after each ok record, close its document without keeping it (after --export, if given); after a failed record, drop the unsaved documents that record created; not with --save-dir" },
+        { name: "keep-open", type: "boolean", description: "allow more than 10 records without --save-dir: every record's document stays open in Affinity (save or close them afterwards)" },
         { name: "on-exists", type: "string", values: ["error", "skip", "overwrite"], description: "when a record's files exist: error (default: a .af affinity-axi did not save, or that was edited since, fails the record), skip (do not run the record when its .af and export exist), overwrite (same as --force)" },
         { name: "limit", type: "string", description: "process only the first N records" },
         FORCE_FLAG,
@@ -254,9 +256,10 @@ export function make(connect: ConnectFn): CommandModule {
         { name: "timeout", type: "string", default: String(DEFAULT_TIMEOUT_MS), description: "per-record script timeout in milliseconds" },
         { name: "url", type: "string", description: "Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)" },
       ],
+      removed: [{ name: "discard", since: "0.6.0", instead: "use --save-dir <dir under Desktop> to save each document as <key>.af and close it, or close the documents in Affinity with Don't Save" }],
       examples: [
         "affinity-axi batch post.js --data posts.json --key slug --with-helpers --out-dir ~/Desktop/out --save-dir ~/Desktop/af",
-        "affinity-axi batch post.js --data posts.json --key slug --with-helpers --export PNG --out-dir ~/Desktop/out --discard",
+        "affinity-axi batch post.js --data posts.json --key slug --with-helpers --export PNG --out-dir ~/Desktop/out --save-dir ~/Desktop/out/af",
         "affinity-axi batch og-card.js --data pages.csv --key slug --limit 3 --continue-on-error",
       ],
     },
@@ -285,12 +288,12 @@ export function make(connect: ConnectFn): CommandModule {
       }
 
       const exportPreset = typeof parsed.flags["export"] === "string" ? parsed.flags["export"] : undefined;
-      const discard = parsed.flags["discard"] === true;
       const onExistsFlag = typeof parsed.flags["on-exists"] === "string" ? parsed.flags["on-exists"] : undefined;
       const e = `e.g. ${BIN} batch ${shown(file)} --data ${shown(dataFile)}`;
       if (exportPreset !== undefined && typeof parsed.flags["out-dir"] !== "string") throw new UsageError("--export needs --out-dir <dir under Desktop>", `${e} --export PNG --out-dir ~/Desktop/out`);
       if (parsed.flags["width"] !== undefined && exportPreset === undefined) throw new UsageError("--width needs --export <preset>", `${e} --export PNG --out-dir ~/Desktop/out --width 1080`);
-      if (discard && typeof parsed.flags["save-dir"] === "string") throw new UsageError("--discard and --save-dir cannot be combined", "--save-dir keeps each document, --discard drops it");
+      const keepOpen = parsed.flags["keep-open"] === true;
+      if (keepOpen && typeof parsed.flags["save-dir"] === "string") throw new UsageError("--keep-open and --save-dir cannot be combined", "--save-dir saves and closes each document");
       if (onExistsFlag !== undefined && typeof parsed.flags["save-dir"] !== "string" && exportPreset === undefined) {
         throw new UsageError("--on-exists needs --save-dir or --export", `${e} --save-dir ~/Desktop/af --on-exists skip`);
       }
@@ -310,6 +313,12 @@ export function make(connect: ConnectFn): CommandModule {
       const all = loadRecords(dataFile);
       const records = limit === undefined ? all : all.slice(0, limit);
       const keys = deriveKeys(records, keyField);
+      if (typeof parsed.flags["save-dir"] !== "string" && !keepOpen && records.length > KEEP_OPEN_LIMIT) {
+        throw new UsageError(
+          `${records.length} records without --save-dir would leave up to ${records.length} unsaved documents open in Affinity`,
+          "add --save-dir <dir under Desktop> (saves each document as <key>.af and closes it), try a few with --limit 10, or pass --keep-open to leave them open",
+        );
+      }
       const url = typeof parsed.flags["url"] === "string" ? parsed.flags["url"] : undefined;
       const started = Date.now();
       const timing = parsed.flags["timing"] === true;
@@ -329,27 +338,27 @@ export function make(connect: ConnectFn): CommandModule {
       const rawSave = parsed.flags["save-dir"];
       const outDir = typeof rawOut === "string" ? userPath(rawOut) : undefined;
       const saveDir = typeof rawSave === "string" ? userPath(rawSave) : undefined;
-      if (outDir !== undefined) requireVisible(outDir, "--out-dir");
-      if (saveDir !== undefined) requireVisible(saveDir, "--save-dir");
+      if (saveDir !== undefined) requireVisible(saveDir, "--save-dir", undefined, "save-folder");
       const exportExt = exportPreset === undefined ? undefined : extFor(exportPreset);
       if (exportPreset !== undefined) checkExportTarget(exportPreset, join(outDir!, `x.${exportExt ?? "png"}`), width);
 
       const client = await connect({ url });
-      const leave = enterRun();
       const rows: Row[] = [];
       const refused: Ctx["refused"] = [];
       const cleaned: Cleaned = { n: 0, seen: new Map() };
       const leftOpen: string[] = [];
       const leftClean = new Set<string>();
-      let counts: Pick<Ctx, "exported" | "discarded" | "recovery" | "recoveryHelps"> = { exported: 0, discarded: 0 };
+      let counts: Pick<Ctx, "exported" | "okDocs" | "recovery" | "recoveryHelps"> = { exported: 0, okDocs: new Set() };
+      let desktop: string | undefined;
+      let stageLines: string[] = [];
+      let ctxRef: Ctx | undefined;
       try {
-        let desktop: string | undefined;
-        if (outDir !== undefined || saveDir !== undefined || discard) {
+        if (outDir !== undefined || saveDir !== undefined) {
           const app = await callJson<{ desktop: string }>(client, APP_INFO, "reading Affinity app info");
+          desktop = app.desktop;
           for (const [flag, dir] of [["out-dir", outDir], ["save-dir", saveDir]] as const) {
             if (dir !== undefined) requireUnderDesktop(app.desktop, dir, `--${flag}`, "write-folder");
           }
-          desktop = app.desktop;
           if (outDir !== undefined) mkdirSync(outDir, { recursive: true });
           if (saveDir !== undefined) mkdirSync(saveDir, { recursive: true });
         }
@@ -359,11 +368,13 @@ export function make(connect: ConnectFn): CommandModule {
         const known = new Set((start?.documents ?? []).map((d) => d.uuid.toUpperCase()));
         const force = parsed.flags["force"] === true || onExistsFlag === "overwrite";
         const ctx: Ctx = {
-          client, flags: [...replayFlags(parsed), ...(force ? ["--force"] : [])], force, source, hits, file, helpers: parsed.flags["with-helpers"] === true, timeoutMs, outDir, saveDir, brand, refused, credit, cleaned, known, leftOpen, leftClean,
-          preexisting: new Set(known), desktop, discard, skipExisting: onExistsFlag === "skip", exported: 0, discarded: 0, timing, timer: NO_TIMER,
+          client, flags: [...replayFlags(parsed), ...(force ? ["--force"] : [])], force, source, hits, file, helpers: parsed.flags["with-helpers"] === true, timeoutMs, outDir, desktop, workDir: outDir, saveDir, brand, refused, credit, cleaned, known, leftOpen, leftClean,
+          preexisting: new Set(known), skipExisting: onExistsFlag === "skip", exported: 0, okDocs: new Set(), timing, timer: NO_TIMER,
           exportTo: exportPreset === undefined ? undefined : { preset: exportPreset, ext: exportExt!, width },
         };
         counts = ctx;
+        ctxRef = ctx;
+        if (desktop !== undefined) openStage(ctx, desktop);
         const keepGoing = parsed.flags["continue-on-error"] === true;
         let stopped: string | undefined;
         // The table streams: the header now, each row as its record finishes (skipped rows too).
@@ -395,7 +406,7 @@ export function make(connect: ConnectFn): CommandModule {
           if (r.status === "failed" && stopped === undefined && !keepGoing) stopped = `not run: stopped after failure at '${key}'`;
         }
       } finally {
-        leave();
+        if (ctxRef) stageLines = closeStage(ctxRef);
         client.close();
       }
 
@@ -407,7 +418,11 @@ export function make(connect: ConnectFn): CommandModule {
       ];
       if (outDir !== undefined) out.push(`cleaned: ${cleaned.n}`);
       if (exportPreset !== undefined) out.push(`exported: ${counts.exported}`);
-      if (discard) out.push(`discarded: ${counts.discarded}`);
+      out.push(...stageLines);
+      if (saveDir === undefined) {
+        const stillOpen = counts.okDocs.size;
+        if (stillOpen > 0) out.push(`stillOpen: ${stillOpen}`);
+      }
       if (counts.recovery) out.push(counts.recovery);
       if (timing) {
         const block = timingBlock(summarise(rows.filter((r) => r.status === "ok" && r.timer).map((r) => ({ totalMs: r.ms, timer: r.timer! }))));
@@ -425,9 +440,8 @@ export function make(connect: ConnectFn): CommandModule {
       const helps: string[] = [];
       if (rows.some((r) => r.status === "skipped" && r.note.startsWith("not run:"))) helps.push(`${BIN} batch ${shown(file)} --data ${shown(dataFile)} --continue-on-error   # process the records after a failure`);
       const firstDoc = rows.find((r) => r.status === "ok" && r.doc);
-      // --discard closes every ok record's document, so like --save-dir nothing stays open to render or save.
-      if (firstDoc && saveDir === undefined && !discard) helps.push(`${BIN} render ${firstDoc.doc}`, `${BIN} doc save ${firstDoc.doc} <path-under-Desktop>.af   # documents stay open; use --save-dir to save and close them`);
-      if (firstDoc && (saveDir !== undefined || discard)) helps.push(`${BIN}   # home view: confirm no documents are left open`);
+      if (firstDoc && saveDir === undefined) helps.push(`${BIN} render ${firstDoc.doc}`, `${BIN} doc save ${firstDoc.doc} <path-under-Desktop>.af   # documents stay open; use --save-dir to save and close them`);
+      if (firstDoc && saveDir !== undefined) helps.push(`${BIN}   # home view: confirm no documents are left open`);
       for (const uuid of open.slice(0, 3)) {
         const id = uuid.slice(0, 8).toUpperCase();
         if (leftClean.has(uuid)) helps.push(`${BIN} doc close ${id}   # left open by a failed record; it has no unsaved changes`);
@@ -435,7 +449,6 @@ export function make(connect: ConnectFn): CommandModule {
       }
       if (open.length > 3) helps.push(`${BIN}   # home view: lists the other ${open.length - 3} left-open documents`);
       helps.push(...(counts.recoveryHelps ?? []));
-      if (open.length > 0) helps.push(`${BIN} doc close --mine --discard   # or drop every unsaved document affinity-axi created from this folder`);
       if (refused.length > 0) {
         const names = refused.slice(0, 5).map((r) => `${r.key}.af`).join(", ") + (refused.length > 5 ? ", ..." : "");
         helps.push(

@@ -1,6 +1,7 @@
 // Pieces of `run` that keep run.ts small: the generative-call shim and its
 // marker handling, and the "left open" comparison for failed runs.
 
+import { fontMissingHelp } from "../affinity/font-hint.js";
 import type { DocListing } from "./run.js";
 
 export const GENERATIVE_CALLED = "axi:generative-called";
@@ -119,4 +120,10 @@ export function tildeHint(text: string, source: string, argsJson?: string): stri
   if (!/PERMISSION_DENIED/.test(text)) return undefined;
   if (!/["'`]~[/\\]|%USERPROFILE%/i.test(`${source}\n${argsJson ?? ""}`)) return undefined;
   return "use an absolute path: Affinity does not expand ~/ or %USERPROFILE% inside a script (axiImage and axiReplaceImage accept ~/Desktop/... with --with-helpers)";
+}
+
+/** Help lines when the output names a font that is not installed. */
+export function fontHint(text: string): string[] {
+  const m = /axiFont: no font ([^\s;]+)/.exec(text);
+  return m ? fontMissingHelp([m[1]!]) : [];
 }

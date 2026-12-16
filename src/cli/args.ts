@@ -47,6 +47,8 @@ export function parseArgs(argv: string[], spec: CommandSpec): Parsed {
       }
       const flagSpec = spec.flags.find((f) => f.name === name);
       if (!flagSpec) {
+        const gone = spec.removed?.find((r) => r.name === name);
+        if (gone) throw new UsageError(`--${name} was removed in ${gone.since}${forScope(spec)}`, gone.instead);
         throw new UsageError(
           `unknown flag --${name}${forScope(spec)}`,
           validFlagsHint(spec),

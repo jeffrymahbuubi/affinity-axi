@@ -2,9 +2,11 @@ command: affinity-axi render
 summary: Render a spread or the selection to a JPEG on disk (never printed)
 args[1]{name,required,description}:
   doc,yes,"session UUID, unique UUID prefix (8+ chars) or 'current'"
-flags[5]{flag,default,description}:
+flags[7]{flag,default,description}:
   --spread,0,spread index to render
   --selection,,render the current selection instead of a spread
+  --artboard,,"render one artboard at its own size instead of the 1024 px preview: a name, or its index from 0; goes through a PNG export, so the Desktop must be writable"
+  --width,,"with --artboard: output width in px (default: the artboard's size, at most 2048 px on the longer side)"
   --out,,output path (default .affinity-axi/renders/<uuid8>-s<spread>.jpg)
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --help,,show this help

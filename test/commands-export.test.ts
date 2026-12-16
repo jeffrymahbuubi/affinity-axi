@@ -1,6 +1,6 @@
 // Export and presets (split from commands-run-render-export.test.ts).
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -132,19 +132,36 @@ describe("export", () => {
     expect(r.code).toBe(2);
   });
 
-  it("refuses a hidden folder in the template ({name} is probed, not the literal) before connecting", async () => {
+  it("exports a {name} template in a dot-folder through Desktop temp files", async () => {
+    stubPresets();
+    stubApp();
+    stubDocs();
+    server.onScript("affinity-axi:list-artboards", JSON.stringify({ spreads: 1, artboards: [{ index: 0, name: "a" }, { index: 1, name: "b" }] }));
+    const outs: string[] = [];
+    const write = (script: string): string => (outs.push(argOf(script, "outPath") as string), writeFileSync(argOf(script, "outPath") as string, "abc"), "{}");
+    server.onScript("affinity-axi:area-export", write);
+    server.onScript("affinity-axi:export", write);
     const r = await runCommand(exportCmd, ["current", "PNG", join(desktop, ".out", "{name}.png"), "--all-artboards"]);
-    expect(r.code).toBe(2);
-    expect(r.stdout).toContain("hidden folder or file ('.out')");
-    expect(r.stdout).toContain("export path");
-    expect(server.sessionsOpened()).toBe(0);
+    expect(r.code).toBe(0);
+    expect(outs).toHaveLength(2);
+    expect(outs.every((o) => o.startsWith(join(desktop, "affinity-axi-export-")))).toBe(true);
+    expect(existsSync(join(desktop, ".out", "a.png")) && existsSync(join(desktop, ".out", "b.png"))).toBe(true);
+    expect(r.stdout).toContain("staged: via a temp file on the Desktop");
+    expect(readdirSync(desktop).filter((n) => n.startsWith("affinity-axi-export-"))).toEqual([]);
   });
 
-  it("refuses a dot-prefixed file name before connecting", async () => {
+  it("exports to a dot-prefixed file name through a Desktop temp file", async () => {
+    stubPresets();
+    stubApp();
+    stubDocs();
+    let out = "";
+    server.onScript("affinity-axi:export", (script) => ((out = argOf(script, "outPath") as string), writeFileSync(out, "abc"), "{}"));
     const r = await runCommand(exportCmd, ["current", "PNG", join(desktop, ".a.png")]);
-    expect(r.code).toBe(2);
-    expect(r.stdout).toContain("hidden folder or file ('.a.png')");
-    expect(server.sessionsOpened()).toBe(0);
+    expect(r.code).toBe(0);
+    expect(out.startsWith(join(desktop, "affinity-axi-export-"))).toBe(true);
+    expect(existsSync(join(desktop, ".a.png"))).toBe(true);
+    expect(r.stdout).toContain("staged:");
+    expect(readdirSync(desktop).filter((n) => n.startsWith("affinity-axi-export-"))).toEqual([]);
   });
 
   it("exports under the Desktop and reports path, doc, preset and bytes", async () => {

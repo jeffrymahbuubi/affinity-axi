@@ -415,7 +415,7 @@ describe("--help and flags", () => {
       const r = await captureDispatch(registry(), [name, "--help"]);
       expect(r.code).toBe(0);
       expect(r.stdout).toContain("flags[");
-      expect(r.stdout).toMatch(/examples\[[2-6]\]:/);
+      expect(r.stdout).toMatch(/examples\[[2-7]\]:/);
       expect(r.stdout).toContain("--url");
       expect(server.sessionsOpened()).toBe(0);
       expect(server.calls).toHaveLength(0);

@@ -86,7 +86,7 @@ describe("batch left-open help lines", () => {
   }
 
   const grow = (n: number, dirty: (i: number) => boolean) => (call: number) => ids.slice(0, call - 1).slice(0, n).map((u, i) => doc(u, dirty(i), dirty(i) ? "" : "/d/x.af"));
-  const helpLines = (out: string): string[] => out.split("\n").filter((l) => !l.includes("--mine") && (l.includes("doc save ") || l.includes("doc close ") || l.includes("home view")));
+  const helpLines = (out: string): string[] => out.split("\n").filter((l) => (l.includes("doc save ") || l.includes("doc close ") || l.includes("home view")));
 
   it("two failed records give a save then a close line for each id", async () => {
     stubThrowing();

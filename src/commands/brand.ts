@@ -9,6 +9,7 @@ import type { Parsed } from "../cli/args.js";
 import { BRAND_SCHEMA, contrastRatio, extraKeys, loadBrand, ratioText, resolveBrandRef, type BrandKit } from "../affinity/brand.js";
 import { APP_INFO } from "../affinity/scripts.js";
 import { AxiError, UsageError } from "../output/errors.js";
+import { fontMissingHelp } from "../affinity/font-hint.js";
 import { helpBlock } from "../output/suggest.js";
 import { emitKV, emitList, print } from "../output/toon.js";
 import type { ConnectFn } from "../mcp/types.js";
@@ -245,7 +246,7 @@ function makeCheck(connect: ConnectFn): CommandModule {
         const problem = logoProblem(p);
         const seg = hiddenSegment(p);
         if (problem) checks.push({ check: `logo ${key}`, status: "fail", note: `${problem}: ${shownPath(p)}` });
-        else if (seg) checks.push({ check: `logo ${key}`, status: "fail", note: `inside a hidden folder or file ('${seg}'); Affinity cannot read it` });
+        else if (seg) checks.push({ check: `logo ${key}`, status: "fail", note: `inside a hidden folder or file ('${seg}'); Affinity cannot read it: copy it to a visible folder under the Desktop` });
         else if (!isInside(resolve(desktop), p)) checks.push({ check: `logo ${key}`, status: "fail", note: `outside the Desktop folder (${shown(desktop)}); Affinity can only read files under it` });
         else checks.push({ check: `logo ${key}`, status: "ok", note: shownPath(p) });
       }
@@ -256,7 +257,8 @@ function makeCheck(connect: ConnectFn): CommandModule {
 
       const count = (s: Check["status"]): number => checks.filter((c) => c.status === s).length;
       const fails = count("fail");
-      const helps = fails > 0 ? [`${BIN} fonts --grep <name>   # exact postscript names`, `edit ${ref.path}, then ${BIN} brand check ${ref.path}`] : [`${BIN} run <script.js> --with-helpers --brand ${ref.path}`];
+      const failedFonts = checks.filter((c) => c.check.startsWith("font ") && c.status === "fail").map((c) => c.note.split(" is not installed")[0]!);
+      const helps = fails > 0 ? [`${BIN} fonts --grep <name>   # exact postscript names`, `edit ${ref.path}, then ${BIN} brand check ${ref.path}`, ...(failedFonts.length > 0 ? fontMissingHelp(failedFonts) : [])] : [`${BIN} run <script.js> --with-helpers --brand ${ref.path}`];
       print(
         [
           emitKV([["name", kit.name], ["path", ref.path]]),

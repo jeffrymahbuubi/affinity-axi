@@ -1,23 +1,25 @@
 // `batch`: the row type, the run context and the pieces of one record that do not need the whole command:
-// note helpers, left-open bookkeeping, the out-dir cleanup, provenance, the skip rule and the failed-record discard.
+// note helpers, left-open bookkeeping, the out-dir cleanup, provenance and the skip rule.
 
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { BrandKit } from "../affinity/brand.js";
 import { finalizeFile, type Credit, type MetaOutcome } from "../affinity/metadata.js";
 import { markOwned } from "../affinity/owned.js";
 import { appendProvenance, extractUuids, sha256 } from "../affinity/provenance.js";
 import type { BrandRef } from "../affinity/manifest-types.js";
 import { shown } from "../affinity/paths.js";
-import { TransportError } from "../mcp/client.js";
+import { dropStaged, landDir, stagedDirFor, stagingReason, sweepStaged } from "../affinity/stage.js";
 import type { AffinityClient, AiHit, ConnectFn } from "../mcp/types.js";
-import { discardDoc } from "./finish.js";
 import type { RecordTimer, StepTimer } from "./timing.js";
 import { FatalRecord } from "./fill-parts.js";
-import { DEAD_HELPS, othersActive, recoverDiscard, recoveryNotes } from "./recover.js";
+import { leftOpenNotes, leftOpenReport, leftOpenStatusLine, listLeftOpen } from "./left-open.js";
 import type { DocListing } from "./run.js";
 
 const NOTE_LIMIT = 200;
+
+/** Above this many records, a batch without --save-dir needs --keep-open (each record's document stays open). */
+export const KEEP_OPEN_LIMIT = 10;
 
 export interface Row {
   key: string;
@@ -64,6 +66,15 @@ export interface Cleaned {
   seen: Map<string, number>;
 }
 
+/** A dot-folder --out-dir: files are written in a Desktop stage folder and moved by Node after each record. */
+export interface Stage {
+  dir: string | null; // null until stagedDirFor returned; only this folder is ever removed
+  landed: number;
+  leftovers: string[]; // temp paths that could not be removed (old sweep leftovers, export temp files)
+  keep: boolean; // keep the stage folder (a script call failed, or .af files stay in it)
+  noted: Set<string>; // .af files already named in a row note
+}
+
 export interface Ctx {
   flags: string[]; // replayable flags, for the run log
   force: boolean;
@@ -74,6 +85,9 @@ export interface Ctx {
   helpers: boolean;
   timeoutMs: number;
   outDir: string | undefined;
+  desktop: string | undefined; // the Desktop folder, read when --out-dir or --save-dir is given
+  workDir: string | undefined; // where Affinity and the template write: outDir, or the stage folder for a dot-folder outDir
+  stage?: Stage; // set only for a dot-folder --out-dir
   saveDir: string | undefined;
   brand: { kit: BrandKit; ref: BrandRef } | undefined;
   refused: Array<{ key: string; path: string }>; // targets checkOverwrite refused, for the help block
@@ -83,12 +97,10 @@ export interface Ctx {
   leftOpen: string[]; // UUIDs of documents a failed record left open, for the leftOpen: line
   leftClean: Set<string>; // UUIDs (as listed) of left-open documents the listing showed without unsaved changes
   preexisting: ReadonlySet<string>; // upper-cased UUIDs open when the batch started; never changed
-  desktop: string | undefined; // the Desktop folder, read when a discard is possible
   exportTo: { preset: string; ext: string; width: number | undefined } | undefined;
-  discard: boolean;
   skipExisting: boolean; // --on-exists skip
   exported: number;
-  discarded: number;
+  okDocs: Set<string>; // upper-cased UUIDs of the documents ok records reported, for the stillOpen line
   timing: boolean; // --timing: print the steps cell and the timing list
   timer: StepTimer; // the current record's timer
   recovery?: string; // the status line of a recovery that did not finish (not "done")
@@ -149,78 +161,99 @@ export function exportPath(c: Ctx, key: string): string {
   return join(c.outDir!, `${key}.${c.exportTo!.ext}`);
 }
 
-/** `discardDoc` with a transport failure turned into a fatal record (the state is unknown). */
-export async function discardOrFatal(c: Ctx, uuid: string): ReturnType<typeof discardDoc> {
-  try {
-    return await discardDoc(c.client, c.desktop!, uuid, c.timer);
-  } catch (err) {
-    if (err instanceof TransportError || err instanceof Error) throw new FatalRecord(err.message, uuid);
-    throw err;
-  }
-}
-
-/** The note part for a throwaway copy that could not be removed. */
-export const leftoverNote = (path: string): string => `delete ${shown(path)}: the throwaway copy could not be removed`;
-
-/**
- * F9: drops the unsaved documents a failed record created (strays that were not open before the batch and have no
- * path). Returns the row note parts and records the rest as left open. Without `--discard` it only records them.
- */
-export async function handleStrays(c: Ctx, strays: DocListing["documents"]): Promise<string[]> {
+/** Records the unsaved documents a failed record created as left open (nothing is closed). Returns the row note parts. */
+export function handleStrays(c: Ctx, strays: DocListing["documents"]): string[] {
   const notes: string[] = [];
-  const dropped: string[] = [];
-  const failures: string[] = [];
-  // Another affinity-axi run may own a new unsaved document: drop nothing, name the candidates.
-  const guarded = c.discard && strays.some((d) => d.path === "" && !c.preexisting.has(d.uuid.toUpperCase())) && othersActive();
-  if (guarded) failures.push("discard skipped: another affinity-axi run is active, so its documents cannot be told from this record's");
   for (const d of strays) {
     c.known.add(d.uuid.toUpperCase());
-    const eligible = c.discard && !guarded && d.path === "" && !c.preexisting.has(d.uuid.toUpperCase());
-    if (eligible) {
-      const res = await discardOrFatal(c, d.uuid);
-      if (res.status !== "failed") {
-        dropped.push(d.uuid.slice(0, 8).toUpperCase());
-        c.discarded++;
-        if (res.status === "discarded" && res.leftover) failures.push(leftoverNote(res.leftover));
-        continue;
-      }
-      failures.push(`discard failed: ${res.message}`);
-    }
     c.leftOpen.push(d.uuid);
     if (!d.dirty) c.leftClean.add(d.uuid);
-    if (!guarded) ownIfNew(c, d.uuid);
+    ownIfNew(c, d.uuid);
     notes.push(leftOpenNote(d));
   }
-  if (dropped.length > 0) notes.unshift(`discarded after failure: ${dropped.join(" ")}`);
-  return [...notes, ...failures];
+  return notes;
 }
 
 /**
- * After a fatal record (the call threw, or the state is unknown): with --discard, reconnect and drop the unsaved
- * documents the record created. Returns the row note parts; `[]` without --discard. Never throws.
+ * After a fatal record (the call threw, or the state is unknown): reconnect, read one listing and name the documents
+ * the record left open. Returns the row note parts. Closes nothing. Never throws.
  */
 export async function recoverRecord(c: Ctx, connect: ConnectFn, url: string | undefined, err: FatalRecord): Promise<string[]> {
-  if (!c.discard || c.desktop === undefined) return [];
   const uuid = err.uuid?.toUpperCase();
-  const r = await recoverDiscard({
+  const r = await listLeftOpen({
     connect,
     url,
     known: c.known,
     also: uuid !== undefined && !c.preexisting.has(uuid) ? [uuid] : [],
-    desktop: c.desktop,
     by: "batch",
-    quietMs: c.timeoutMs,
   });
-  c.discarded += r.discarded.length;
-  for (const u of r.discarded) c.known.add(u);
   for (const d of r.remaining) {
     c.leftOpen.push(d.uuid);
     if (!d.dirty) c.leftClean.add(d.uuid);
     c.known.add(d.uuid.toUpperCase());
   }
-  if (r.status !== "done") {
-    c.recovery = `recovery: ${recoveryNotes(r).pop() ?? r.status}`;
-    if (r.status === "busy" || r.status === "unreachable") c.recoveryHelps = [...DEAD_HELPS];
+  if (r.status !== "listed") {
+    c.recovery = leftOpenStatusLine(r);
+    c.recoveryHelps = leftOpenReport(r).helps;
   }
-  return recoveryNotes(r);
+  return leftOpenNotes(r);
+}
+
+const AF_FILE = /\.af(\.axi\.json)?$/i;
+
+/** For a dot-folder --out-dir: sweeps old temp files once and creates the stage folder; workDir becomes that folder. */
+export function openStage(c: Ctx, desktop: string): void {
+  if (c.outDir === undefined || stagingReason(c.outDir, desktop) === null) return;
+  const stage: Stage = { dir: null, landed: 0, leftovers: sweepStaged(desktop).stuck, keep: false, noted: new Set() };
+  c.stage = stage;
+  const dir = stagedDirFor(desktop);
+  stage.dir = dir;
+  c.workDir = dir;
+}
+
+/** The stage folder, only when it is a folder this run created (never the real --out-dir). */
+function ownStageDir(c: Ctx): string | null {
+  const dir = c.stage?.dir ?? null;
+  if (dir === null || c.outDir === undefined) return null;
+  if (resolve(dir) === resolve(c.outDir) || !/^affinity-axi-stage-[0-9a-f]{6}$/.test(basename(dir))) return null;
+  return dir;
+}
+
+/** Moves the files of the stage folder to --out-dir (.af files stay). Returns row notes; a move error keeps the folder and is returned in `error`. */
+export function landRecord(c: Ctx): { notes: string[]; error?: string } {
+  const dir = ownStageDir(c);
+  if (dir === null || c.stage === undefined) return { notes: [] };
+  try {
+    const r = landDir(dir, c.outDir!, { skip: (rel) => AF_FILE.test(rel) });
+    c.stage.landed += r.landed.length;
+    c.stage.leftovers.push(...r.leftovers);
+    const fresh = r.skipped.filter((f) => /\.af$/i.test(f) && !c.stage!.noted.has(f));
+    for (const f of r.skipped) c.stage.noted.add(f);
+    if (r.skipped.length > 0) c.stage.keep = true;
+    return { notes: fresh.length > 0 ? [`${fresh.length} .af left in ${shown(dir)}: a saved document stays bound to its path, use --save-dir`] : [] };
+  } catch (err) {
+    c.stage.keep = true;
+    return { notes: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** After the last record: one more landing (best effort), removes the stage folder unless kept; returns summary lines. Never throws. */
+export function closeStage(c: Ctx): string[] {
+  const s = c.stage;
+  if (s === undefined) return [];
+  const left = [...s.leftovers];
+  const dir = ownStageDir(c);
+  if (dir !== null) {
+    landRecord(c);
+    if (!s.keep) left.push(...dropStaged([dir]));
+    else if (existsSync(dir)) left.push(dir);
+  }
+  const uniq = [...new Set(left)];
+  const out = [`staged: --out-dir is in a dot-folder, so files go through a temp location on the Desktop; ${s.landed} written by the template were moved`];
+  if (uniq.length > 0) {
+    const names = uniq.slice(0, 3).map((p) => shown(p)).join(", ") + (uniq.length > 3 ? ` and ${uniq.length - 3} more` : "");
+    const why = s.keep && dir !== null ? "a timed-out script may still write there or it holds .af files; delete it when Affinity is idle" : "could not be removed while Affinity holds them; delete them after quitting Affinity";
+    out.push(`leftover: ${names} (${why})`);
+  }
+  return out;
 }

@@ -303,7 +303,7 @@ export function make(connect: ConnectFn): CommandModule {
       if (typeof rawOut !== "string") throw new UsageError("--out-dir is required (every record is saved there as <key>.af)", USAGE);
       const template = userPath(templateArg);
       if (!template.endsWith(".af")) throw new UsageError(`template must be a saved .af file, got '${shown(templateArg)}'`, USAGE);
-      requireVisible(template, "template");
+      requireVisible(template, "template", undefined, "read");
       if (!existsSync(template)) throw new UsageError(`cannot find template '${shown(templateArg)}'`, "save the design first: doc save <doc> <path>.af");
 
       const preset = typeof parsed.flags["export"] === "string" ? parsed.flags["export"] : undefined;
@@ -325,8 +325,8 @@ export function make(connect: ConnectFn): CommandModule {
       const dataDir = dirname(resolve(dataFile));
       const plans = records.map((r) => planEdits(r, keyField, dataDir, { hideMissing }));
       const outDir = userPath(rawOut);
-      requireVisible(outDir, "--out-dir");
-      for (const p of plans.flatMap(imagePaths)) requireVisible(p, "image");
+      requireVisible(outDir, "--out-dir", undefined, "save-folder");
+      for (const p of plans.flatMap(imagePaths)) requireVisible(p, "image", undefined, "read");
       const brandPath = resolveBrandRef(typeof parsed.flags["brand"] === "string" ? parsed.flags["brand"] : undefined, process.env, process.cwd());
       const brand = brandPath ? loadBrand(brandPath) : undefined;
 

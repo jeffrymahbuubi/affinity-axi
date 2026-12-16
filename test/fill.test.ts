@@ -176,6 +176,7 @@ describe("fill validation (before connecting)", () => {
     const a = await runCommand(fill, [template, "--data", data, "--out-dir", join(desktop, ".out")]);
     expect(a.code).toBe(2);
     expect(a.stdout).toContain("--out-dir is inside a hidden folder or file ('.out')");
+    expect(a.stdout).toContain("this folder receives saved .af files, which Affinity cannot write inside a dot-folder");
 
     mkdirSync(join(work, ".img"));
     write(join(work, ".img"), "a.png", "png");
@@ -183,12 +184,14 @@ describe("fill validation (before connecting)", () => {
     const b = await runCommand(fill, [template, "--data", withImg, "--key", "slug", "--out-dir", join(desktop, "out")]);
     expect(b.code).toBe(2);
     expect(b.stdout).toContain("image is inside a hidden folder or file ('.img')");
+    expect(b.stdout).toContain("Affinity cannot read files inside a dot-folder");
 
     mkdirSync(join(desktop, ".tpl"));
     const hiddenTpl = write(join(desktop, ".tpl"), "t.af", "template");
     const c = await runCommand(fill, [hiddenTpl, "--data", data, "--out-dir", join(desktop, "out")]);
     expect(c.code).toBe(2);
     expect(c.stdout).toContain("template is inside a hidden folder or file ('.tpl')");
+    expect(c.stdout).toContain("Affinity cannot read files inside a dot-folder");
 
     const empty = write(work, "none.json", "[]");
     const d = await runCommand(fill, [template, "--data", empty, "--out-dir", join(desktop, ".out")]);

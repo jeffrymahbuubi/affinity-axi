@@ -333,14 +333,6 @@ describe("webassets command", () => {
     expect(scriptCalls().some((s) => s.includes("affinity-axi:app-info"))).toBe(true);
   });
 
-  it("an --out-dir in a hidden folder exits 2 before connecting", async () => {
-    const r = await runCommand(cmd, ["current", "--out-dir", join(desktop, ".site")]);
-    expect(r.code).toBe(2);
-    expect(r.stdout).toContain("--out-dir is inside a hidden folder or file ('.site')");
-    expect(server.sessionsOpened()).toBe(0);
-    expect(existsSync(join(desktop, ".site"))).toBe(false);
-  });
-
   it("a missing preset is an error naming it, before any export", async () => {
     stub({ presets: ["PNG", "SVG (for export)"] });
     const r = await runCommand(cmd, ARGS(["--responsive", "hero"]));

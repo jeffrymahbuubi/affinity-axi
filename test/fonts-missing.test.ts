@@ -163,11 +163,15 @@ describe("commands", () => {
     const s = await runCommand(makeLint(fakeConnect()), ["current", "--strict"]);
     expect(s.code).toBe(1);
     expect(s.stdout).toContain("2 errors, 0 warnings");
+    expect(r.stdout).toContain("install Fraunces-SemiBold, Lora-Regular on this machine as .ttf or .otf");
+    expect(r.stdout).toContain("affinity-axi fonts --grep fraunces");
+    expect(r.stdout).toContain("if it cannot be installed: outline the text");
   });
 
   it("lint without the field has no font-missing", async () => {
     stub(inv());
     const r = await runCommand(makeLint(fakeConnect()), ["current"]);
     expect(r.stdout).not.toContain("font-missing");
+    expect(r.stdout).not.toContain("on this machine as .ttf");
   });
 });

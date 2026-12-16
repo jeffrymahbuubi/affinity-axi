@@ -103,7 +103,7 @@ export function parseTemplateArgs(t: Template, raw: string | undefined): Templat
       if (typeof val !== "string" || !IMAGE_EXT.test(val)) throw new UsageError("photo must be the path of a .png, .jpg, .jpeg, .webp, .heic, .heif, .tif or .tiff file", `example: --args '{"photo":"~/Desktop/photo.png"}'`);
       const p = userPath(val);
       if (!existsSync(p)) throw new UsageError(`photo not found: ${shown(p)}`, "paths are relative to the current directory");
-      requireVisible(p, "photo");
+      requireVisible(p, "photo", undefined, "read");
       out.photo = p;
     } else if (k === "rows") {
       if (t.name !== "price-post") throw new UsageError(`template ${t.name} has no table`, "rows applies to price-post");
@@ -185,7 +185,7 @@ function makeNew(connect: ConnectFn): CommandModule {
       if (typeof rawOut !== "string") throw new UsageError("--out is required (the .af to save)", USAGE);
       const out = userPath(rawOut);
       if (!out.toLowerCase().endsWith(".af")) throw new UsageError(`--out must end in .af: ${shown(out)}`, USAGE);
-      requireVisible(out, "--out");
+      requireVisible(out, "--out", undefined, "save");
       const timeoutMs = positiveFlag(parsed, "timeout", { integer: true, fallback: DEFAULT_TIMEOUT_MS, example: "60000" });
       const userArgs = parseTemplateArgs(t, typeof parsed.flags["args"] === "string" ? parsed.flags["args"] : undefined);
 

@@ -169,4 +169,27 @@ describe("export --timeout", () => {
     expect(r.stdout).toContain("invalid --timeout");
     expect(server.sessionsOpened()).toBe(0);
   });
+
+  it("a staged timeout leaves the target untouched, names the Desktop temp and removes the half-written temp and page temps", async () => {
+    const dot = join(desktop, ".out");
+    mkdirSync(dot);
+    const target = join(dot, "slow.png");
+    writeFileSync(target, "precious");
+    let tmp = "";
+    const { connect } = spyConnect({
+      stallFrom: 1,
+      onStall: (script) => {
+        tmp = outOf(script);
+        writeFileSync(tmp, "half");
+        for (const k of [1, 2]) writeFileSync(pageOfTemp(tmp, k), "page");
+      },
+    });
+    const r = await runCommand(makeExportModule(connect).export, ["current", "PNG", target, "--timeout", "5"]);
+    expect(r.code).toBe(1);
+    expect(tmp).toMatch(/affinity-axi-export-[0-9a-f]{6}\.png$/);
+    expect(r.stdout).toContain(`Affinity may still write ${slash(tmp)} later, delete it when it appears`);
+    expect(readFileSync(target, "utf8")).toBe("precious");
+    expect(names(desktop)).toEqual([".out"]);
+    expect(names(dot)).toEqual(["slow.png"]);
+  });
 });

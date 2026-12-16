@@ -1,4 +1,4 @@
-// `batch --export / --width / --discard / --on-exists` (workflow plan F4, F8, F9). Fake MCP server.
+// `batch --export / --width / --keep-open / --on-exists`. Fake MCP server.
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,6 @@ import { make } from "../src/commands/batch.js";
 import { readManifest } from "../src/affinity/manifest.js";
 import { readOwned } from "../src/affinity/owned.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
-import { fastRecovery } from "./helpers/recover-fast.js";
 import { FIXTURE_APP } from "./fake-mcp/fixtures.js";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
 
@@ -148,48 +147,72 @@ describe("batch --export", () => {
   });
 });
 
-describe("batch --discard", () => {
-  it("with --export: no .af, discarded: 3, no throwaway left, documents closed", async () => {
-    stub({ closeStatus: () => "closed" });
-    const r = await runCommand(batch, batchArgs(["--export", "PNG", "--out-dir", out(), "--discard"]));
-    expect(r.code).toBe(0);
-    expect(order()).toBe("TECTECTEC");
-    expect(r.stdout).toContain("exported: 3");
-    expect(r.stdout).toContain("discarded: 3");
-    expect(r.stdout).toMatch(/\bok\b.*discarded/);
-    expect(readdirSync(desktop).filter((f) => f.endsWith(".af"))).toEqual([]);
-    expect(readOwned().size).toBe(0);
-    // nothing stays open, so no render/doc save help for a discarded document
-    expect(r.stdout).not.toContain("documents stay open");
-    expect(r.stdout).not.toMatch(/affinity-axi render /);
-    expect(r.stdout).toContain("home view: confirm no documents are left open");
-  });
-
-  it("a dirty document is saved to a throwaway copy, closed and the copy deleted", async () => {
-    let closes = 0;
-    stub({ closeStatus: () => (++closes % 2 === 1 ? "dirty" : "closed") });
-    const r = await runCommand(batch, batchArgs(["--discard", "--limit", "1"]));
-    expect(r.code).toBe(0);
-    expect(order()).toBe("TCSC");
-    expect(r.stdout).toContain("discarded: 1");
-    expect(readdirSync(desktop).filter((f) => f.includes("discard"))).toEqual([]);
-  });
-
-  it("refuses a record whose document was open before the batch started", async () => {
-    stub();
-    server.onScript("affinity-axi:list-documents", JSON.stringify({ current: uuidFor(1), documents: [{ uuid: uuidFor(1), path: "", dirty: true }] }));
-    const r = await runCommand(batch, batchArgs(["--discard", "--continue-on-error"], JSON.stringify([{ slug: "a" }])));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("the record's document was open before the batch started; not discarded");
-    expect(order()).toBe("T");
-  });
-
-  it("without the new flags a successful run leaves the documents open and prints neither counter", async () => {
+describe("batch without --save-dir", () => {
+  it("a successful run leaves the documents open, prints stillOpen and no discard counter", async () => {
     stub();
     const r = await runCommand(batch, batchArgs([]));
     expect(r.code).toBe(0);
     expect(r.stdout).not.toContain("exported:");
     expect(r.stdout).not.toContain("discarded:");
+    expect(r.stdout).toContain("stillOpen: 3");
+    expect(r.stdout).toContain("documents stay open");
+  });
+
+  it("the failed record's document stays open: no doc-close and no doc-save script", async () => {
+    stub({ fail: (k) => k === "b" });
+    const r = await runCommand(batch, batchArgs(["--continue-on-error"]));
+    expect(r.code).toBe(1);
+    expect(order()).toBe("TTT");
+    expect(scripts().some((s) => s.includes("doc-close") || s.includes("doc-save"))).toBe(false);
+  });
+
+  it("--save-dir prints no stillOpen line", async () => {
+    stub();
+    const r = await runCommand(batch, batchArgs(["--save-dir", af()]));
+    expect(r.code).toBe(0);
+    expect(r.stdout).not.toContain("stillOpen");
+    expect(r.stdout).toContain("home view: confirm no documents are left open");
+  });
+
+  it("--discard exits 2 with the removal text and opens no session, also with --export", async () => {
+    for (const extra of [["--discard"], ["--export", "PNG", "--out-dir", "x", "--discard"]]) {
+      const r = await runCommand(batch, batchArgs(extra));
+      expect(r.code).toBe(2);
+      expect(r.stdout).toContain("--discard was removed in 0.6.0");
+      expect(r.stdout).toContain("use --save-dir <dir under Desktop>");
+      expect(server.calls).toHaveLength(0);
+    }
+  });
+
+  const many = JSON.stringify(Array.from({ length: 11 }, (_, i) => ({ slug: `r${i}` })));
+  it("11 records without --save-dir exit 2 before connecting", async () => {
+    stub();
+    const r = await runCommand(batch, batchArgs([], many));
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("11 records without --save-dir would leave up to 11 unsaved documents open in Affinity");
+    expect(r.stdout).toContain("--keep-open");
+    expect(server.calls).toHaveLength(0);
+  });
+
+  it("11 records with --keep-open run", async () => {
+    stub();
+    const r = await runCommand(batch, batchArgs(["--keep-open"], many));
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("stillOpen: 11");
+  });
+
+  it("11 records with --limit 10 run", async () => {
+    stub();
+    const r = await runCommand(batch, batchArgs(["--limit", "10"], many));
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("stillOpen: 10");
+  });
+
+  it("--keep-open with --save-dir is refused", async () => {
+    const r = await runCommand(batch, batchArgs(["--keep-open", "--save-dir", "x"]));
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("--keep-open and --save-dir cannot be combined");
+    expect(server.calls).toHaveLength(0);
   });
 });
 
@@ -230,104 +253,10 @@ describe("batch --on-exists", () => {
   });
 });
 
-describe("batch --discard after a failed record (F9)", () => {
-  /** list-documents: call 1 is the start listing, call k the (k-1)th read after a record. */
-  function stubListing(byCall: (call: number) => Array<{ uuid: string; path: string; dirty: boolean }>): void {
-    let n = 0;
-    server.onScript("affinity-axi:list-documents", () => {
-      const documents = byCall(++n);
-      return JSON.stringify({ current: documents[0]?.uuid ?? null, documents });
-    });
-  }
-  const HALF = "bbbbbbbb-0000-4000-8000-000000000001";
-  const fail = (key: string): boolean => key === "b";
-
-  it("drops the unsaved document the failed record created and goes on", async () => {
-    stub({ fail });
-    stubListing((call) => (call === 2 ? [{ uuid: HALF, path: "", dirty: true }] : []));
-    const r = await runCommand(batch, batchArgs(["--discard", "--continue-on-error"]));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("discarded after failure: BBBBBBBB");
-    expect(r.stdout).toContain("discarded: 3");
-    expect(r.stdout).not.toContain("leftOpen:");
-    expect(r.stdout).toMatch(/\n\s*b,failed,/);
-    expect(scripts().filter((s) => s.includes("TEMPLATE_MARK"))).toHaveLength(3);
-    expect(readOwned().has(HALF.toUpperCase())).toBe(false);
-  });
-
-  it("never drops a document of the start listing, or one that has a path", async () => {
-    stub({ fail });
-    const pre = "cccccccc-0000-4000-8000-000000000001";
-    stubListing((call) => (call === 1 ? [{ uuid: pre, path: "", dirty: true }] : [{ uuid: pre, path: "", dirty: true }, { uuid: HALF, path: "/d/x.af", dirty: true }]));
-    const r = await runCommand(batch, batchArgs(["--discard"], JSON.stringify([{ slug: "b" }])));
-    expect(r.code).toBe(1);
-    expect(scripts().some((s) => s.includes("doc-close"))).toBe(false);
-    expect(r.stdout).toContain("left open: BBBBBBBB (unsaved changes in x.af)");
-    expect(r.stdout).toContain("doc close --mine --discard");
-  });
-
-  it("a failed discard keeps the left-open note and the F8 line", async () => {
-    stub({ fail, closeStatus: () => "still-open" });
-    stubListing((call) => (call === 1 ? [] : [{ uuid: HALF, path: "", dirty: false }]));
-    const r = await runCommand(batch, batchArgs(["--discard"], JSON.stringify([{ slug: "b" }])));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("left open: BBBBBBBB (unsaved)");
-    expect(r.stdout).toContain("discard failed:");
-    expect(r.stdout).toContain(`leftOpen: ${HALF}`);
-    expect(r.stdout).toContain("doc close --mine --discard   # or drop every unsaved document");
-    expect(readOwned().has(HALF.toUpperCase())).toBe(true);
-  });
-
-  it("without --discard the failed record's document stays open as before", async () => {
-    stub({ fail });
-    stubListing((call) => (call === 1 ? [] : [{ uuid: HALF, path: "", dirty: true }]));
-    const r = await runCommand(batch, batchArgs([], JSON.stringify([{ slug: "b" }])));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("left open: BBBBBBBB (unsaved)");
-    expect(r.stdout).toContain(`leftOpen: ${HALF}`);
-    expect(scripts().some((s) => s.includes("doc-close"))).toBe(false);
-  });
-
-  it("a fatal record (call threw) reconnects and drops the unsaved document it created, not one from the start", async () => {
-    onTestFinished(fastRecovery());
-    stub();
-    stubListing((call) => (call === 1 ? [] : [{ uuid: HALF, path: "", dirty: true }]));
-    // a call that throws (timeout, transport) leaves the state unknown
-    const flaky = make(async (o) => {
-      const c = await fakeConnect()(o);
-      return { ...c, callTool: async (n, a, opts) => (String(a["script"]).includes("TEMPLATE_MARK") ? Promise.reject(new Error("socket hang up")) : c.callTool(n, a, opts)) };
-    });
-    const r = await runCommand(flaky, batchArgs(["--discard"], JSON.stringify([{ slug: "b" }])));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("call failed: socket hang up");
-    expect(r.stdout).toContain("discarded after failure: BBBBBBBB");
-    expect(r.stdout).toContain("discarded: 1");
-    expect(scripts().filter((x) => x.includes("doc-close")).every((x) => x.includes(HALF))).toBe(true);
-    expect(scripts().some((x) => x.includes("doc-close"))).toBe(true);
-  });
-
-  it("with another affinity-axi run active, a failed record drops nothing and names the document", async () => {
-    stub({ fail });
-    stubListing((call) => (call === 1 ? [] : [{ uuid: HALF, path: "", dirty: true }]));
-    const dir = join(process.env["AFFINITY_AXI_HOME"]!, "active");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${process.ppid}.json`), "{}");
-    const r = await runCommand(batch, batchArgs(["--discard"], JSON.stringify([{ slug: "b" }])));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("discard skipped: another affinity-axi run is active");
-    expect(r.stdout).toContain("left open: BBBBBBBB (unsaved)");
-    expect(r.stdout).toContain(`leftOpen: ${HALF}`);
-    expect(r.stdout).toContain("discarded: 0");
-    expect(scripts().some((x) => x.includes("doc-close"))).toBe(false);
-    expect(readOwned().has(HALF.toUpperCase())).toBe(false);
-  });
-});
-
 describe("batch finish flags: usage errors open no session", () => {
   const cases: Array<[string[], string]> = [
     [["--export", "PNG"], "--export needs --out-dir"],
     [["--width", "10"], "--width needs --export <preset>"],
-    [["--discard", "--save-dir", "x"], "--discard and --save-dir cannot be combined"],
     [["--on-exists", "skip"], "--on-exists needs --save-dir or --export"],
     [["--save-dir", "x", "--on-exists", "skip", "--force"], "--force means --on-exists overwrite"],
     [["--export", "PNG", "--out-dir", "x", "--allow-generative"], "--export cannot label AI-generated files"],

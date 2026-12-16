@@ -1,6 +1,6 @@
 {
   "name": "affinity-axi",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "description": "AXI CLI that drives Affinity by Canva through its MCP server: scripts by path, renders to disk, ML helpers, generative AI opt-in per run",
   "license": "MIT",
   "author": "Aunuun Jeffry Mahbuubi",
@@ -49,9 +49,12 @@
     "examples:check": "node scripts/check-examples.mjs"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^2.1.9",
+    "@vitest/coverage-v8": "^3.2.7",
     "@types/node": "^22.10.0",
     "typescript": "^5.6.0",
-    "vitest": "^2.1.0"
+    "vitest": "^3.2.7"
+  },
+  "overrides": {
+    "vite": "7.3.8"
   }
 }

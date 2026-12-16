@@ -4,9 +4,11 @@
 // made five more times (review finding R18).
 //
 // The hidden-folder check is offline on purpose (review finding R14): Affinity
-// refuses dot-prefixed paths such as .affinity-axi/ with PERMISSION_DENIED, so
-// the command refuses first, before it connects, and the user gets a usage
-// error that says what to change instead of the SDK's failure text.
+// refuses dot-prefixed paths such as .affinity-axi/ with PERMISSION_DENIED.
+// Outputs (image, PDF, SVG) to such a path are staged through a temp file on the
+// Desktop (stage.ts); saves of .af files and reads of files Affinity opens are
+// refused here, before the command connects, with a usage error that says what
+// to change instead of the SDK's failure text.
 //
 // It also decides how a path is printed: shown() and shownRel() put "/" between
 // segments on every OS, so agent-facing text reads the same on Windows and macOS.
@@ -83,7 +85,17 @@ export function hiddenSegment(p: string): string | null {
  * Throws UsageError (exit 2) when hiddenSegment(p) is not null. `label` names the input ("save path", "--out-dir", "image").
  * When the current folder itself is the hidden one and p is below it, the suggestion names that and points at ~/Desktop.
  */
-export function requireVisible(p: string, label: string, cwd: string = process.cwd()): void {
+export type HiddenAccess = "save" | "save-folder" | "read";
+
+const HIDDEN_SUGGESTION: Record<HiddenAccess | "none", string> = {
+  none: "Affinity cannot read or save inside dot-folders: use a path whose folders and file name do not start with a dot (image, PDF and SVG exports may target dot-folders; .af saves and files Affinity reads may not)",
+  save: "Affinity cannot save inside a dot-folder, and a saved .af stays bound to the path it was saved to, so it is not staged: save it in a visible folder under the Desktop (image, PDF and SVG exports may target dot-folders)",
+  "save-folder":
+    "this folder receives saved .af files, which Affinity cannot write inside a dot-folder: use a visible folder under the Desktop and copy the exports from there",
+  read: "Affinity cannot read files inside a dot-folder: copy the file to a visible folder under the Desktop and pass that path",
+};
+
+export function requireVisible(p: string, label: string, cwd: string = process.cwd(), access?: HiddenAccess): void {
   const seg = hiddenSegment(p);
   if (seg === null) return;
   const message = `${label} is inside a hidden folder or file ('${seg}'): ${shown(p)}`;
@@ -100,7 +112,7 @@ export function requireVisible(p: string, label: string, cwd: string = process.c
   }
   throw new UsageError(
     message,
-    "Affinity refuses dot-prefixed paths such as .affinity-axi/; choose a path whose folders and file name do not start with a dot",
+    HIDDEN_SUGGESTION[access ?? "none"],
   );
 }
 

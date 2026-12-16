@@ -443,12 +443,14 @@ describe("templates new", () => {
     const a = await runCommand(cmds()["templates new"], ["ig-post", "--out", join(desktop, ".designs", "p.af"), "--brand", BRAND_FILE]);
     expect(a.code).toBe(2);
     expect(a.stdout).toContain("--out is inside a hidden folder or file ('.designs')");
+    expect(a.stdout).toContain("a saved .af stays bound to the path it was saved to, so it is not staged");
     mkdirSync(join(desktop, ".pics"));
     const photo = join(desktop, ".pics", "a.png");
     writeFileSync(photo, "png");
     const b = await runCommand(cmds()["templates new"], newArgs("ig-post", ["--args", JSON.stringify({ photo })]));
     expect(b.code).toBe(2);
     expect(b.stdout).toContain("photo is inside a hidden folder or file ('.pics')");
+    expect(b.stdout).toContain("Affinity cannot read files inside a dot-folder");
     expect(server.sessionsOpened()).toBe(0);
   });
 

@@ -109,6 +109,8 @@ describe("fonts empty state", () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("fonts: 0 matching 'zzz' (5 installed)");
     expect(r.stdout).toContain("affinity-axi fonts --full");
+    expect(r.stdout).toContain("install the font on this machine as .ttf or .otf");
+    expect(r.stdout).toContain("affinity-axi fonts --grep <name>");
   });
 
   it("handles no fonts at all", async () => {

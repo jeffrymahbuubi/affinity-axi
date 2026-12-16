@@ -2,7 +2,7 @@ command: affinity-axi run
 summary: Run a script file in Affinity and print its console output
 args[1]{name,required,description}:
   file,yes,path to the .js script
-flags[17]{flag,default,description}:
+flags[16]{flag,default,description}:
   --args,,JSON injected as `const ARGS = <json>;` on line 1 (without it ARGS is {})
   --args-file,,path to a JSON file injected like --args (read by the CLI)
   --timeout,60000,script timeout in milliseconds
@@ -14,10 +14,9 @@ flags[17]{flag,default,description}:
   --save,,"after an ok run, save the document the script made as this .af (under the Desktop); writes the manifest like doc save"
   --force,,overwrite a .af that was changed outside affinity-axi (stale manifest) or that affinity-axi never saved (no manifest)
   --export,,"after an ok run, export the whole document with this preset to --out (see: affinity-axi presets); Affinity's metadata is stripped"
-  --out,,"file for --export, under the Desktop; its extension must match the preset"
+  --out,,"file for --export, under the Desktop (a dot-folder works: it goes through a Desktop temp file); its extension must match the preset"
   --width,,with --export: output width in px (height follows)
   --close,,"after an ok run, close the document (it must be clean: use --save, or save in the script)"
-  --discard,,"close the document the run created without keeping it (after --export, if given); after a failed run, drop every unsaved document that run created"
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --help,,show this help
 examples[3]:

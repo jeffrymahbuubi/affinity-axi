@@ -272,6 +272,7 @@ describe("brand check (fake server)", () => {
     expect(r.stdout).toContain("font body,ok,Helvetica");
     expect(r.stdout).toMatch(/contrast ink\/mist,ok,21\.00/);
     expect(r.stdout).toContain("summary: ok=3 warn=0 fail=0");
+    expect(r.stdout).not.toContain("on this machine as .ttf");
   });
 
   it("a missing font is a fail, with near matches, and exits 1", async () => {
@@ -279,6 +280,9 @@ describe("brand check (fake server)", () => {
     const r = await runCommand(check, [writeKit("brand.json")]);
     expect(r.code).toBe(1);
     expect(r.stdout).toContain("font headline,fail,Helvetica-Bold is not installed; similar: Helvetica");
+    expect(r.stdout).toContain("install Helvetica-Bold on this machine as .ttf or .otf");
+    expect(r.stdout).toContain("fonts --grep helvetica");
+    expect(r.stdout).toContain("if it cannot be installed: outline the text");
   });
 
   it("a low-contrast pair is a warn, not a fail", async () => {
@@ -315,7 +319,7 @@ describe("brand check (fake server)", () => {
     const kit = { ...clone(), logo: { hid: join(desktop, ".logos", "a.png"), far: join(work, "outside.png") } };
     const r = await runCommand(check, [writeKit("brand.json", kit)]);
     expect(r.code).toBe(1);
-    expect(r.stdout).toContain("logo hid,fail,inside a hidden folder or file ('.logos'); Affinity cannot read it");
+    expect(r.stdout).toContain("logo hid,fail,inside a hidden folder or file ('.logos'); Affinity cannot read it: copy it to a visible folder under the Desktop");
     expect(r.stdout).toMatch(/logo far,fail,outside the Desktop folder/);
   });
 

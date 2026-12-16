@@ -3,7 +3,7 @@ summary: Export a press PDF (default PDF/X-4) and preflight it offline: boxes, b
 args[1]{name,required,description}:
   doc,yes,"session UUID, unique UUID prefix (8+ chars) or 'current'"
 flags[7]{flag,default,description}:
-  --out,,output .pdf path inside the Desktop folder (required)
+  --out,,output .pdf path inside the Desktop folder (required; a dot-folder works through a Desktop temp file)
   --preset,PDF/X-4,"a PDF export preset (see: affinity-axi presets); PDF/X presets export the trim area only, 'PDF (press ready)' keeps the bleed"
   --artboard,,export one artboard by name instead of the whole document
   --spread,,"spread index from 0: the spread to export, or the spread holding --artboard"

@@ -3,12 +3,13 @@
 // the file is copied to the output path and the temp file is always removed.
 
 import { randomBytes } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { imageSize, LIST_ARTBOARDS, EXPORT_AREA, safeName, targetSize, type Dim } from "../affinity/export-area.js";
 import { extFor } from "../affinity/fill-script.js";
 import { finalizeFile } from "../affinity/metadata.js";
 import { requireUnderDesktop, shown } from "../affinity/paths.js";
+import { dropStaged, settleFile, sweepStaged, type StageIo } from "../affinity/stage.js";
 import { APP_INFO, LIST_PRESETS } from "../affinity/scripts.js";
 import { AxiError, UsageError } from "../output/errors.js";
 import { helpBlock } from "../output/suggest.js";
@@ -61,7 +62,7 @@ async function listBoards(client: AffinityClient, doc: DocInfo, spread: number):
 }
 
 /** Renders one artboard to a PNG at `opts.out` (default under .affinity-axi/renders) and prints the result. */
-export async function renderArtboard(client: AffinityClient, doc: DocInfo, opts: ArtboardRender): Promise<number> {
+export async function renderArtboard(client: AffinityClient, doc: DocInfo, opts: ArtboardRender, io?: StageIo): Promise<number> {
   const presets = await callJson<string[]>(client, LIST_PRESETS, "listing export presets");
   const preset = presets.includes("PNG") ? "PNG" : presets.find((p) => extFor(p) === "png");
   if (preset === undefined) {
@@ -71,6 +72,7 @@ export async function renderArtboard(client: AffinityClient, doc: DocInfo, opts:
     );
   }
   const app = await callJson<{ version: string; desktop: string }>(client, APP_INFO, "reading Affinity app info");
+  const swept = sweepStaged(app.desktop, {}, io);
   const id8 = doc.uuid.slice(0, 8);
   const tmp = join(app.desktop, `affinity-axi-render-${id8}-${randomBytes(3).toString("hex")}.png`);
   requireUnderDesktop(app.desktop, tmp, "render temp file", "write-file");
@@ -80,6 +82,8 @@ export async function renderArtboard(client: AffinityClient, doc: DocInfo, opts:
   const what = `export of artboard '${board.name}' failed`;
   let natural: Dim;
   let final: Dim;
+  const stuck: string[] = [...swept.stuck];
+  let kept = false; // the finished file could not be moved: it stays at tmp, as the error says
   try {
     await runScript(client, EXPORT_AREA(doc.uuid, preset, tmp, area, null), what, { timeoutMs: EXPORT_TIMEOUT_MS });
     const n = imageSize(readBytes(tmp));
@@ -96,15 +100,21 @@ export async function renderArtboard(client: AffinityClient, doc: DocInfo, opts:
       await runScript(client, EXPORT_AREA(doc.uuid, preset, tmp, area, want), what, { timeoutMs: EXPORT_TIMEOUT_MS });
       final = imageSize(readBytes(tmp)) ?? want;
     }
-    mkdirSync(dirname(out), { recursive: true });
-    copyFileSync(tmp, out); // a copy: the Desktop may be on another drive
+    try {
+      const landed = settleFile(tmp, out, undefined, io); // rename, else copy: the Desktop may be on another drive
+      if (landed.leftover) stuck.push(landed.leftover);
+    } catch (err) {
+      kept = true;
+      throw err;
+    }
   } finally {
-    rmSync(tmp, { force: true });
+    if (!kept) stuck.push(...dropStaged([tmp], io).filter((p) => !stuck.includes(p)));
   }
   finalizeFile(out, {});
   const bytes = readFileSync(out).length;
   const dims = (d: Dim): string => `${d.width}x${d.height}`;
   const how = final.width === natural.width && final.height === natural.height ? "its own size" : `${dims(final)}, scaled from ${dims(natural)}`;
+  const note = `artboard rendered through a PNG export at ${how}; a temp file on the Desktop was written and removed`;
   print(
     [
       emitKV([
@@ -113,7 +123,12 @@ export async function renderArtboard(client: AffinityClient, doc: DocInfo, opts:
         ["artboard", board.name],
         ["bytes", bytes],
         ["size", dims(final)],
-        ["note", `artboard rendered through a PNG export at ${how}; a temp file on the Desktop was written and removed`],
+        [
+          "note",
+          stuck.length === 0
+            ? note
+            : `artboard rendered through a PNG export at ${how}; the temp file ${stuck.map((p) => shown(p)).join(", ")} could not be removed, delete it after quitting Affinity`,
+        ],
       ]),
       helpBlock([`${BIN} render ${id8}   # the whole spread, 1024 px preview`, `${BIN} export ${id8} PNG <path-under-Desktop> --artboard ${board.name}`]),
     ].join("\n"),

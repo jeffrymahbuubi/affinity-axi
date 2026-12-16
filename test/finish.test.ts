@@ -1,12 +1,12 @@
-// src/commands/finish.ts: reportedUuid, discardDoc (throwaway save), requirePreset, checkExportTarget, exportTo.
+// src/commands/finish.ts: reportedUuid, requirePreset, checkExportTarget, exportTo.
 // Fake MCP server; the doc-save stub writes the file like Affinity would.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkExportTarget, discardDoc, discardPath, exportTo, reportedUuid, requirePreset } from "../src/commands/finish.js";
+import { checkExportTarget, exportTo, reportedUuid, requirePreset } from "../src/commands/finish.js";
 import { imageSize } from "../src/affinity/export-area.js";
 import { UsageError } from "../src/output/errors.js";
 import { fakeConnect } from "./fake-mcp/client.js";
@@ -53,100 +53,6 @@ describe("reportedUuid", () => {
   });
 });
 
-describe("discardPath", () => {
-  it("uses the first 8 characters, upper-case", () => {
-    expect(discardPath(desktop, "abcdef12-0000-4000-8000-000000000000")).toBe(join(desktop, "affinity-axi-discard-ABCDEF12.af"));
-  });
-});
-
-describe("discardDoc", () => {
-  const tmp = (): string => discardPath(desktop, UUID);
-
-  it("a clean document: one close script, no save", async () => {
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: UUID }));
-    expect(await discardDoc(client, desktop, UUID)).toEqual({ status: "closed" });
-    expect(count("affinity-axi:doc-close")).toBe(1);
-    expect(count("affinity-axi:doc-save")).toBe(0);
-  });
-
-  it("a dirty document: close, save a throwaway, close, delete the file", async () => {
-    let closes = 0;
-    server.onScript("affinity-axi:doc-close", () => JSON.stringify({ status: ++closes === 1 ? "dirty" : "closed", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", (s) => {
-      writeFileSync(savedTo(s), "af");
-      return JSON.stringify({ status: "saved", uuid: UUID, path: savedTo(s), dirty: false });
-    });
-    expect(await discardDoc(client, desktop, UUID)).toEqual({ status: "discarded" });
-    expect(count("affinity-axi:doc-close")).toBe(2);
-    const save = scripts().find((s) => s.includes("affinity-axi:doc-save"))!;
-    expect(savedTo(save)).toBe(tmp());
-    expect(existsSync(tmp())).toBe(false);
-  });
-
-  it("a save that leaves the document dirty fails without a second close", async () => {
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "dirty", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", (s) => {
-      writeFileSync(savedTo(s), "af");
-      return JSON.stringify({ status: "saved", uuid: UUID, path: savedTo(s), dirty: true });
-    });
-    const r = await discardDoc(client, desktop, UUID);
-    expect(r.status).toBe("failed");
-    if (r.status === "failed") expect(r.message).toContain("could not save a throwaway copy to");
-    expect(count("affinity-axi:doc-close")).toBe(1);
-  });
-
-  it("a save that writes no file fails", async () => {
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "dirty", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", JSON.stringify({ status: "saved", uuid: UUID, path: tmp(), dirty: false }));
-    const r = await discardDoc(client, desktop, UUID);
-    expect(r).toMatchObject({ status: "failed" });
-    expect(count("affinity-axi:doc-close")).toBe(1);
-  });
-
-  it("a second close that stays open fails and keeps the throwaway file", async () => {
-    let closes = 0;
-    server.onScript("affinity-axi:doc-close", () => JSON.stringify({ status: ++closes === 1 ? "dirty" : "still-open", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", (s) => {
-      writeFileSync(savedTo(s), "af");
-      return JSON.stringify({ status: "saved", uuid: UUID, path: savedTo(s), dirty: false });
-    });
-    const r = await discardDoc(client, desktop, UUID);
-    expect(r).toMatchObject({ status: "failed", leftover: tmp() });
-    if (r.status === "failed") expect(r.message).toBe("saved a throwaway copy but the document did not close (still-open); check Affinity for a dialog");
-    expect(existsSync(tmp())).toBe(true);
-  });
-
-  it("a missing document is missing, on the first close and on the save", async () => {
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "missing", uuid: UUID }));
-    expect(await discardDoc(client, desktop, UUID)).toEqual({ status: "missing" });
-  });
-
-  it("missing on the save reply is missing", async () => {
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "dirty", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", JSON.stringify({ status: "missing", uuid: UUID }));
-    expect(await discardDoc(client, desktop, UUID)).toEqual({ status: "missing" });
-  });
-
-  it("an old throwaway file is replaced", async () => {
-    writeFileSync(tmp(), "old");
-    let closes = 0;
-    server.onScript("affinity-axi:doc-close", () => JSON.stringify({ status: ++closes === 1 ? "dirty" : "closed", uuid: UUID }));
-    server.onScript("affinity-axi:doc-save", (s) => {
-      expect(existsSync(savedTo(s))).toBe(false); // deleted before the save
-      writeFileSync(savedTo(s), "new");
-      return JSON.stringify({ status: "saved", uuid: UUID, path: savedTo(s), dirty: false });
-    });
-    expect(await discardDoc(client, desktop, UUID)).toEqual({ status: "discarded" });
-    expect(existsSync(tmp())).toBe(false);
-  });
-
-  it("a script error becomes failed", async () => {
-    server.onScript("affinity-axi:doc-close", "Error: boom\n    at main:1:1");
-    const r = await discardDoc(client, desktop, UUID);
-    expect(r.status).toBe("failed");
-  });
-});
-
 describe("requirePreset", () => {
   it("returns the live presets and names the closest match for an unknown one", async () => {
     server.onScript("affinity-axi:list-presets", JSON.stringify(FIXTURE_PRESETS));
@@ -176,8 +82,8 @@ describe("checkExportTarget", () => {
     expect(() => checkExportTarget("PNG", join(root, "a.PNG"), undefined)).not.toThrow();
   });
 
-  it("refuses a hidden path", () => {
-    expect(msg(() => checkExportTarget("PNG", join(root, ".hid", "a.png"), undefined)).message).toContain("--out is inside a hidden folder");
+  it("accepts a hidden path (it is staged)", () => {
+    expect(() => checkExportTarget("PNG", join(root, ".hid", "a.png"), undefined)).not.toThrow();
   });
 
   it("refuses a preset with an unknown file type", () => {

@@ -3,9 +3,11 @@ summary: Save a document as a .af file under the Desktop folder (makes it clean)
 args[2]{name,required,description}:
   doc,yes,"session UUID, unique UUID prefix (8+ chars) or 'current'"
   path,yes,output .af path; must be inside the Desktop folder
-flags[3]{flag,default,description}:
+flags[5]{flag,default,description}:
   --force,,overwrite a .af that was changed outside affinity-axi (stale manifest) or that affinity-axi never saved (no manifest)
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
+  --brief,,"print one line (bytes, first 16 hex characters of the sha256, dirty, path); no help lines"
+  --quiet,,same as --brief
   --help,,show this help
 examples[2]:
   affinity-axi doc save 70E876CB ~/Desktop/logo.af

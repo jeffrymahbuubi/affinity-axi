@@ -159,6 +159,7 @@ describe("doc save", () => {
     const r = await runCommand(cmds["doc save"], ["current", folder]);
     expect(r.code).toBe(2);
     expect(r.stdout).toContain("inside a hidden folder or file ('.cache')");
+    expect(r.stdout).toContain("a saved .af stays bound to the path it was saved to, so it is not staged");
     expect(server.sessionsOpened()).toBe(0);
     expect(existsSync(folder)).toBe(false);
     const file = await runCommand(cmds["doc save"], ["current", join(desktop, ".x.af")]);
@@ -386,6 +387,7 @@ describe("doc close", () => {
     expect(r.stdout).toContain("unsaved changes");
     expect(r.stdout).toContain("doc save 70E876CB <path-under-Desktop>.af");
     expect(r.stdout).toContain("cannot discard");
+    expect(r.stdout).toContain("Don't Save");
     expect(marked("doc-close")).toHaveLength(0);
     expect(scripts().some((s) => s.includes(".close("))).toBe(false);
   });

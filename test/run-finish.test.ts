@@ -1,7 +1,7 @@
-// `run --save / --export / --close / --discard`: the finish steps after a script (plan F3, F8, F9).
+// `run --save / --export / --close`: the finish steps after a script (plan F3, F8, F9).
 // Fake MCP server; the "Desktop" is a temp folder returned by the app-info stub.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -11,7 +11,7 @@ import { readManifest } from "../src/affinity/manifest.js";
 import { readOwned } from "../src/affinity/owned.js";
 import { imageSize } from "../src/affinity/export-area.js";
 import { TransportError } from "../src/mcp/client.js";
-import { fastRecovery } from "./helpers/recover-fast.js";
+import { fastLeftOpen } from "./helpers/left-open-fast.js";
 import type { ConnectFn } from "../src/mcp/types.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
 import { FIXTURE_APP, FIXTURE_PRESETS } from "./fake-mcp/fixtures.js";
@@ -169,7 +169,7 @@ describe("run finish: ok runs", () => {
     stubClose(true);
     const r = await exec([reporting(N1.uuid), "--close"]);
     expect(r.code).toBe(1);
-    expect(r.stdout).toContain(`finish: failed at close: document ${N1.uuid} has unsaved changes; add --save <path>.af, or use --discard`);
+    expect(r.stdout).toContain(`finish: failed at close: document ${N1.uuid} has unsaved changes; add --save <path>.af`);
   });
 
   it("export alone keeps the document open and uses the default help", async () => {
@@ -184,24 +184,23 @@ describe("run finish: ok runs", () => {
     expect(r.stdout).toContain("affinity-axi render AAAAAAAA");
   });
 
-  it("discard drops the document the run opened and leaves no throwaway file", async () => {
+  it("export into a dot-folder goes through a Desktop temp file and says so", async () => {
     listings([], [N1]);
-    stubClose(true);
-    const r = await exec([reporting(N1.uuid), "--discard"]);
+    stubExport();
+    const png = join(desktop, ".hid", "e.png");
+    const r = await exec([reporting(N1.uuid), "--export", "PNG", "--out", png]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain("discarded: true");
-    expect(readdirSync(desktop)).toEqual([]);
-    expect(readOwned().has(N1.uuid)).toBe(false);
+    expect(r.stdout).toContain(`exported: ${png.replace(/\\/g, "/")}`);
+    expect(r.stdout).toContain("staged: via a temp file on the Desktop");
+    expect(existsSync(png)).toBe(true);
+    expect(readdirSync(desktop)).toEqual([".hid"]);
   });
 
-  it("discard refuses a document that was open before the run, and sends no save or close", async () => {
-    listings([OLD], [OLD]);
-    stubClose(true);
-    const r = await exec([reporting(OLD.uuid), "--discard"]);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("finish: failed at discard: document 11111111 was open before this run; --discard only drops documents the run created");
-    expect(count("affinity-axi:doc-save")).toBe(0);
-    expect(count("affinity-axi:doc-close")).toBe(0);
+  it("--save into a dot-folder is a usage error with the save suggestion", async () => {
+    const r = await exec([reporting(N1.uuid), "--save", join(desktop, ".hid", "s.af")]);
+    expect(r.code).toBe(2);
+    expect(r.stderr + r.stdout).toContain("a saved .af stays bound to the path it was saved to");
+    expect(server.calls).toHaveLength(0);
   });
 
   it("the target comes from the single opened document when the output names none", async () => {
@@ -254,7 +253,7 @@ describe("run finish: ok runs", () => {
 });
 
 describe("run finish: failed scripts", () => {
-  it("without --discard: finish skipped, no save, export or close, the old help lines plus the discard line", async () => {
+  it("finish skipped, no save, export or close, leftOpen and the save and Don't-Save lines, no --discard", async () => {
     listings([], [N1]);
     stubSave();
     const r = await exec([failing(), "--save", join(desktop, "f.af")]);
@@ -262,101 +261,43 @@ describe("run finish: failed scripts", () => {
     expect(r.stdout).toContain("finish: skipped (the run did not succeed)");
     expect(count("affinity-axi:doc-save") + count("affinity-axi:doc-close") + count("affinity-axi:export")).toBe(0);
     expect(r.stdout).toContain("leftOpen[1]{uuid,title,dirty}:");
-    expect(r.stdout).toContain("affinity-axi doc close AAAAAAAA --discard   # or drop the half-built document without saving");
+    expect(r.stdout).toContain("affinity-axi doc close AAAAAAAA");
+    expect(r.stdout).toContain("Don't Save");
+    expect(r.stdout).not.toContain("--discard");
   });
 
-  it("the several-documents discard line", async () => {
+  it("several unsaved documents are listed and no --discard line is printed", async () => {
     listings([], [N1, N2]);
     const r = await exec([failing()]);
-    expect(r.stdout).toContain("affinity-axi doc close --mine --discard   # or drop every unsaved document affinity-axi created from this folder");
-    expect(r.stdout).not.toContain("finish:");
+    expect(r.stdout).toContain("leftOpen[2]{uuid,title,dirty}:");
+    expect(r.stdout).not.toContain("--discard");
+    expect(count("affinity-axi:doc-close") + count("affinity-axi:doc-save")).toBe(0);
   });
 
-  it("with --discard: the created unsaved documents are dropped and named; others never addressed", async () => {
-    listings([OLD], [OLD, N1, N2, LOADED]);
-    stubClose(true);
-    const r = await exec([failing(), "--discard"]);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("finish: skipped (the run did not succeed)");
-    expect(r.stdout).toContain("discarded: AAAAAAAA BBBBBBBB   # created by the failed run");
-    const sent = scripts().filter((s) => s.includes("affinity-axi:doc-"));
-    expect(sent.some((s) => s.includes(OLD.uuid) || s.includes(LOADED.uuid))).toBe(false);
-    expect(r.stdout).toContain("leftOpen[1]{uuid,title,dirty}:");
-    expect(r.stdout).toContain("CCCCCCCC-BBBB-CCCC-DDDD-EEEEEEEEEEEE,loaded,false");
-    expect(r.stdout).not.toContain("AAAAAAAA-BBBB");
-    expect(r.stdout).not.toContain("--mine --discard");
-    expect(readOwned().size).toBe(0);
-    expect(readdirSync(desktop)).toEqual([]);
-  });
-
-  it("with --discard and nothing created: discarded none", async () => {
-    listings([OLD], [OLD]);
-    const r = await exec([failing(), "--discard"]);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("discarded: none");
-  });
-
-  it("a discard that fails is named and the document stays in leftOpen and the help", async () => {
-    listings([], [N1]);
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "dirty", uuid: N1.uuid }));
-    server.onScript("affinity-axi:doc-save", JSON.stringify({ status: "saved", uuid: N1.uuid, path: "x", dirty: true }));
-    const r = await exec([failing(), "--discard"]);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("finish: failed at discard: AAAAAAAA: could not save a throwaway copy");
-    expect(r.stdout).toContain("leftOpen[1]{uuid,title,dirty}:");
-    expect(r.stdout).toContain("affinity-axi doc close AAAAAAAA --discard");
-    expect(readOwned().has(N1.uuid)).toBe(true);
-  });
-
-  it("a timed-out call with --discard reconnects and drops the document the run created, not the old one", async () => {
-    const restore = fastRecovery();
+  it("a timed-out call reconnects, lists the new document and closes nothing", async () => {
+    const restore = fastLeftOpen();
     onTestFinished(restore);
     listings([OLD], [OLD, N1]);
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: N1.uuid }));
     const timingOut: ConnectFn = async (o) => {
       const c = await fakeConnect()(o);
       const orig = c.callTool.bind(c);
       c.callTool = (n, a, opts) => (String(a["script"] ?? "").includes("SLOW_SCRIPT") ? Promise.reject(new TransportError("request timed out")) : orig(n, a, opts));
       return c;
     };
-    const r = await runCommand(makeRun(timingOut), [script("/* SLOW_SCRIPT */\n"), "--discard"]);
+    const r = await runCommand(makeRun(timingOut), [script("/* SLOW_SCRIPT */\n")]);
     expect(r.code).toBe(1);
     expect(r.stdout).toContain("recovery: reconnected to Affinity after the failed call");
-    expect(r.stdout).toContain("discarded: AAAAAAAA   # created by the failed run");
     expect(r.stdout).toContain("error:");
-    expect(count("affinity-axi:doc-close")).toBe(1);
-    expect(scripts().filter((x) => x.includes("affinity-axi:doc-close")).every((x) => !x.includes(OLD.uuid))).toBe(true);
-  });
-
-  it("with another affinity-axi run active, a failed script that returned drops nothing and lists the candidate", async () => {
-    listings([OLD], [OLD, N1]);
-    const dir = join(process.env["AFFINITY_AXI_HOME"]!, "active");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${process.ppid}.json`), "{}");
-    const r = await exec([failing(), "--discard"]);
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("discarded: none");
-    expect(r.stdout).toContain("another affinity-axi run is active");
-    expect(r.stdout).toContain("leftOpen[1]{uuid,title,dirty}:");
-    expect(r.stdout).toContain("AAAAAAAA-BBBB");
     expect(count("affinity-axi:doc-close") + count("affinity-axi:doc-save")).toBe(0);
-    expect(readOwned().size).toBe(0);
-  });
-
-  it("the active mark of the run itself does not block its own discard", async () => {
-    listings([], [N1]);
-    server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: N1.uuid }));
-    const r = await exec([failing(), "--discard"]);
-    expect(r.stdout).toContain("discarded: AAAAAAAA   # created by the failed run");
-    expect(existsSync(join(process.env["AFFINITY_AXI_HOME"]!, "active", `${process.pid}.json`))).toBe(false);
   });
 });
 
 describe("run finish: usage and ledger", () => {
   const cases: Array<[string[], RegExp]> = [
     [["--save", "x.txt"], /save path must end in \.af/],
-    [["--close", "--discard"], /--close and --discard cannot be combined/],
-    [["--save", "x.af", "--discard"], /--save and --discard cannot be combined/],
+    [["--discard"], /--discard was removed in 0\.6\.0/],
+    [["--close", "--discard"], /--discard was removed in 0\.6\.0/],
+    [["--save", "x.af", "--discard"], /--discard was removed in 0\.6\.0/],
     [["--export", "PNG"], /--export needs --out <file>/],
     [["--out", "x.png"], /--out needs --export <preset>/],
     [["--width", "10"], /--width needs --export <preset>/],

@@ -3,7 +3,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderArtboard } from "../src/commands/render-artboard.js";
+import type { StageIo } from "../src/affinity/stage.js";
 import { make as makeRender } from "../src/commands/render.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
 import { FIXTURE_APP, FIXTURE_DOCS, FIXTURE_PRESETS, FIXTURE_UUID } from "./fake-mcp/fixtures.js";
@@ -85,6 +87,19 @@ const sizeOf = (p: string): string => {
 };
 const leftovers = (): string[] => readdirSync(desktop).filter((f) => f.startsWith("affinity-axi-render-"));
 const OUT = join(".affinity-axi", "renders");
+
+async function direct(io?: StageIo): Promise<{ code: number; out: string }> {
+  const client = await fakeConnect()({});
+  const lines: string[] = [];
+  const spy = vi.spyOn(process.stdout, "write").mockImplementation((s: string | Uint8Array) => (lines.push(String(s)), true));
+  try {
+    const code = await renderArtboard(client, FIXTURE_DOCS[0]!, { name: "Hero", spread: 0, out: join(work, "o", "h.png") }, io);
+    return { code, out: lines.join("") };
+  } finally {
+    spy.mockRestore();
+    client.close();
+  }
+}
 
 describe("render --artboard", () => {
   it("renders by exact name into .affinity-axi/renders and removes the temp file", async () => {
@@ -213,5 +228,34 @@ describe("render --artboard", () => {
     expect(r.stdout).toContain("spread: 0");
     expect(r.stdout).toContain("preview capped at 1024px");
     expect(exports()).toHaveLength(0);
+  });
+
+  it("a temp file that cannot be deleted never fails the render and is named", async () => {
+    stub();
+    const real = await import("node:fs");
+    const io: StageIo = {
+      renameSync: ((from: string, to: string) => {
+        if (String(from).includes("affinity-axi-render-")) throw new Error("locked");
+        return real.renameSync(from, to);
+      }) as StageIo["renameSync"],
+      rmSync: ((p: string) => {
+        if (String(p).includes("affinity-axi-render-")) throw new Error("locked");
+        return real.rmSync(p, { force: true });
+      }) as StageIo["rmSync"],
+    };
+    const r = await direct(io);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("could not be removed, delete it after quitting Affinity");
+    expect(r.out).toContain("affinity-axi-render-");
+    expect(readFileSync(join(work, "o", "h.png")).length).toBeGreaterThan(0);
+    for (const f of leftovers()) rmSync(join(desktop, f), { force: true });
+  });
+
+  it("renders into a dot-folder target", async () => {
+    stub();
+    const r = await runCommand(render, ["current", "--artboard", "Hero", "--out", join(work, ".out", "h.png")]);
+    expect(r.code).toBe(0);
+    expect(existsSync(join(work, ".out", "h.png"))).toBe(true);
+    expect(leftovers()).toEqual([]);
   });
 });

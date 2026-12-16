@@ -5,6 +5,7 @@
 import type { CommandModule } from "../cli/router.js";
 import type { Parsed } from "../cli/args.js";
 import type { CommandSpec } from "../cli/spec.js";
+import { fontMissingHelp } from "../affinity/font-hint.js";
 import { UsageError } from "../output/errors.js";
 import { helpBlock } from "../output/suggest.js";
 import { emitList, print } from "../output/toon.js";
@@ -133,7 +134,7 @@ export function make(connect: ConnectFn): CommandModule {
             ? [`fonts: 0 installed`]
             : [
                 `fonts: 0 matching ${describeFilter(grep, family)} (${all.length} installed)`,
-                helpBlock([`${BIN} fonts${url ? ` --url ${shellQuote(url)}` : ""} --full   # list every installed font`]),
+                helpBlock([`${BIN} fonts${url ? ` --url ${shellQuote(url)}` : ""} --full   # list every installed font`, ...fontMissingHelp([])]),
               ];
         print(lines.join("\n"));
         return 0;

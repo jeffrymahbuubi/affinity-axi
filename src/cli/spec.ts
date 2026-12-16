@@ -17,6 +17,15 @@ export interface FlagSpec {
   description: string;
 }
 
+export interface RemovedFlag {
+  /** kebab-case, without the leading --. */
+  name: string;
+  /** The version that removed it, e.g. "0.6.0". */
+  since: string;
+  /** What to do instead; printed as the suggestion. */
+  instead: string;
+}
+
 export interface CommandSpec {
   /** Full command path, e.g. "principles show". Empty string for the root. */
   name: string;
@@ -24,4 +33,6 @@ export interface CommandSpec {
   args?: ArgSpec[];
   flags: FlagSpec[];
   examples: string[];
+  /** Flags that no longer exist: parsing them fails with a "was removed" error. Not shown in --help. */
+  removed?: RemovedFlag[];
 }

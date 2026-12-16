@@ -1,5 +1,5 @@
 // The ownership ledger: which open documents affinity-axi created (doc new, run, batch), so that
-// `--discard` and `doc close --mine` only ever drop documents the tool made. One JSON line per mark in
+// `doc close --mine` only ever closes documents the tool made. One JSON line per mark in
 // <state dir>/owned.jsonl. It stores ids, times and a hash of the folder, never a path.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,6 @@ export interface OwnedRecord {
   time: string;
   uuid: string;
   by: "doc new" | "run" | "batch";
-  scratch: boolean;
   scope: string;
 }
 
@@ -37,18 +36,18 @@ export function ownedPath(dir?: string): string {
 export function markOwned(
   uuids: string[],
   by: OwnedRecord["by"],
-  opts: { scratch?: boolean; cwd?: string; dir?: string } = {},
+  opts: { cwd?: string; dir?: string } = {},
 ): void {
   if (uuids.length === 0) return;
   try {
     const path = ownedPath(opts.dir);
     const scope = scopeOf(opts.cwd);
     const time = new Date().toISOString();
-    const lines = uuids.map((u): string => JSON.stringify({ time, uuid: u.toUpperCase(), by, scratch: opts.scratch === true, scope } satisfies OwnedRecord));
+    const lines = uuids.map((u): string => JSON.stringify({ time, uuid: u.toUpperCase(), by, scope } satisfies OwnedRecord));
     mkdirSync(dirname(path), { recursive: true });
     appendFileSync(path, lines.join("\n") + "\n");
   } catch {
-    // best effort: a missing ledger line only makes --discard more cautious
+    // best effort: a missing ledger line only makes doc close --mine more cautious
   }
 }
 
@@ -58,13 +57,13 @@ function parseLine(line: string): OwnedRecord | undefined {
     if (!v || typeof v !== "object") return undefined;
     if (typeof v.uuid !== "string" || v.uuid === "" || typeof v.time !== "string" || typeof v.scope !== "string") return undefined;
     if (typeof v.by !== "string" || !BYS.includes(v.by)) return undefined;
-    return { time: v.time, uuid: v.uuid.toUpperCase(), by: v.by, scratch: v.scratch === true, scope: v.scope };
+    return { time: v.time, uuid: v.uuid.toUpperCase(), by: v.by, scope: v.scope };
   } catch {
     return undefined; // a torn line
   }
 }
 
-/** The ledger by upper-case uuid. A later line replaces an earlier one; `scratch` stays true once set. */
+/** The ledger by upper-case uuid. A later line replaces an earlier one. */
 export function readOwned(dir?: string): Map<string, OwnedRecord> {
   const out = new Map<string, OwnedRecord>();
   let text: string;
@@ -77,8 +76,7 @@ export function readOwned(dir?: string): Map<string, OwnedRecord> {
     if (line.trim() === "") continue;
     const rec = parseLine(line);
     if (!rec) continue;
-    const prev = out.get(rec.uuid);
-    out.set(rec.uuid, { ...rec, scratch: rec.scratch || prev?.scratch === true });
+    out.set(rec.uuid, rec);
   }
   return out;
 }

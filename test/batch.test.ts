@@ -181,15 +181,13 @@ describe("batch validation (before connecting)", () => {
     expect(scripts().some((s) => s.includes("TEMPLATE_MARK"))).toBe(false);
   });
 
-  it("refuses a hidden --save-dir or --out-dir offline: exit 2, no connection", async () => {
+  it("refuses a hidden --save-dir offline (exit 2, no connection) with the save-folder suggestion", async () => {
     const t = write("t.js", TEMPLATE);
     const d = write("d.json", POSTS);
     const save = await runCommand(batch, [t, "--data", d, "--save-dir", join(desktop, ".af")]);
     expect(save.code).toBe(2);
     expect(save.stdout).toContain("--save-dir is inside a hidden folder or file ('.af')");
-    const out = await runCommand(batch, [t, "--data", d, "--out-dir", join(desktop, ".out")]);
-    expect(out.code).toBe(2);
-    expect(out.stdout).toContain("--out-dir is inside a hidden folder or file ('.out')");
+    expect(save.stdout).toContain("this folder receives saved .af files");
     expect(server.sessionsOpened()).toBe(0);
   });
 });
@@ -460,7 +458,8 @@ describe("batch reserved record fields and number flags", () => {
     const w = lines.filter((l) => l.startsWith("warning:"));
     expect(w).toEqual(["warning: record fields key, outBase are replaced in ARGS by the batch values (key, index, outDir, outBase); rename them in the data file"]);
     const at = lines.indexOf(w[0]!);
-    expect(lines[at - 1]).toMatch(/^summary: /);
+    expect(lines[at - 1]).toMatch(/^stillOpen: 1$/);
+    expect(lines[at - 2]).toMatch(/^summary: /);
     expect(argsOf(scripts().find((s) => s.includes("TEMPLATE_MARK"))!)["key"]).toBe("a");
   });
 

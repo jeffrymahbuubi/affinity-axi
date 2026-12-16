@@ -1,4 +1,4 @@
-// `batch --discard` after a record whose call timed out or lost the connection: the recovery (fake MCP server).
+// `batch` after a fatal record (the call timed out or lost the connection): the left-open listing (fake MCP server).
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { ConnectError, type ConnectFn } from "../src/mcp/types.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
 import { FIXTURE_APP } from "./fake-mcp/fixtures.js";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
-import { fastRecovery } from "./helpers/recover-fast.js";
+import { fastLeftOpen } from "./helpers/left-open-fast.js";
 
 const uuidFor = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const OLD = "cccccccc-0000-4000-8000-000000000001";
@@ -35,16 +35,11 @@ beforeEach(async () => {
   mkdirSync(work);
   mkdirSync(desktop);
   process.chdir(work);
-  onTestFinished(fastRecovery());
+  onTestFinished(fastLeftOpen());
   let n = 0;
   server.onScript("TEMPLATE_MARK", () => JSON.stringify({ uuid: uuidFor(++n) }));
   server.onScript("affinity-axi:list-presets", JSON.stringify(["PNG"]));
   server.onScript("affinity-axi:app-info", JSON.stringify({ ...FIXTURE_APP, desktop }));
-  server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: "x" }));
-  server.onScript("affinity-axi:export", (s) => {
-    writeFileSync(JSON.parse(/const outPath = (".*");/.exec(s)![1]!) as string, "x");
-    return "{}";
-  });
 });
 afterEach(async () => {
   process.chdir(origCwd);
@@ -88,44 +83,31 @@ const timeoutErr = (): TransportError => new TransportError("tools/call timed ou
 // listing 1 is the start listing (OLD open); later listings show the document the failed record left
 const withHalf = (call: number): Array<{ uuid: string; path: string; dirty: boolean }> => (call === 1 ? [{ uuid: OLD, path: "", dirty: true }] : [{ uuid: OLD, path: "", dirty: true }, { uuid: HALF, path: "", dirty: true }]);
 
-describe("batch --discard after a fatal record", () => {
-  it("drops the document the failed record left, counts it, never touches the start document", async () => {
-    stubListing(withHalf);
-    const b = failingSecond(timeoutErr());
-    const r = await runCommand(make(b.connect), batchArgs(["--export", "PNG", "--out-dir", join(desktop, "out"), "--discard", "--continue-on-error"]));
-    expect(r.code).toBe(1);
-    expect(r.stdout).toContain("call failed: tools/call timed out after 3000 ms");
-    expect(r.stdout).toContain("discarded after failure: BBBBBBBB");
-    expect(r.stdout).toContain("discarded: 2");
-    expect(r.stdout).not.toContain("leftOpen:");
-    const closes = scripts().filter((s) => s.includes("affinity-axi:doc-close"));
-    expect(closes.some((s) => s.includes(HALF))).toBe(true);
-    expect(closes.every((s) => !s.includes(OLD))).toBe(true);
-    expect(readOwned().has(HALF.toUpperCase())).toBe(true);
-    expect(b.connects()).toBe(2);
-  });
-
-  it("without --discard: one connection and today's output", async () => {
+describe("batch after a fatal record", () => {
+  it("reconnects, names the document the record left in the row note and in leftOpen:, closes nothing", async () => {
     stubListing(withHalf);
     const b = failingSecond(timeoutErr());
     const r = await runCommand(make(b.connect), batchArgs(["--continue-on-error"]));
     expect(r.code).toBe(1);
-    expect(b.connects()).toBe(1);
-    expect(r.stdout).toContain("call failed:");
-    expect(r.stdout).not.toContain("recovery");
-    expect(scripts().some((s) => s.includes("affinity-axi:doc-close"))).toBe(false);
+    expect(r.stdout).toContain("call failed: tools/call timed out after 3000 ms");
+    expect(r.stdout).toContain("left open: BBBBBBBB");
+    expect(r.stdout).toContain(`leftOpen: ${HALF}`);
+    expect(r.stdout).not.toContain("recovery:");
+    expect(r.stdout).not.toContain(OLD.slice(0, 8).toUpperCase());
+    expect(scripts().some((s) => s.includes("affinity-axi:doc-close") || s.includes("affinity-axi:doc-save"))).toBe(false);
+    expect(readOwned().has(HALF.toUpperCase())).toBe(true);
+    expect(b.connects()).toBe(2);
   });
 
-  it("recovery unreachable: the row note ends with the status, the summary shows the line and the two helps", async () => {
+  it("an unreachable Affinity ends the row note with the status; the summary shows the recovery line and the two helps", async () => {
     stubListing(withHalf);
     const b = failingSecond(timeoutErr(), { refuseAfterFirst: true });
-    const r = await runCommand(make(b.connect), batchArgs(["--export", "PNG", "--out-dir", join(desktop, "out"), "--discard", "--continue-on-error"]));
+    const r = await runCommand(make(b.connect), batchArgs(["--continue-on-error"]));
     expect(r.code).toBe(1);
     expect(r.stdout).toMatch(/call failed: [^\n]*cannot reach Affinity: cannot reach Affinity \[ECONNREFUSED\]/);
     expect(r.stdout).toMatch(/\nrecovery: cannot reach Affinity: cannot reach Affinity \[ECONNREFUSED\]/);
-    expect(r.stdout).toContain("discarded: 1");
-    expect(r.stdout).toContain("affinity-axi doc close --mine --discard   # once Affinity answers");
-    expect(r.stdout).toContain("home view: a document of this run that was never listed is not recorded");
-    expect(scripts().filter((s) => s.includes("affinity-axi:doc-close")).every((s) => !s.includes(HALF))).toBe(true);
+    expect(r.stdout).toContain("home view, once Affinity answers: lists the documents this run left open");
+    expect(r.stdout).toContain("doc save <doc> <path-under-Desktop>.af");
+    expect(scripts().some((s) => s.includes("affinity-axi:doc-close"))).toBe(false);
   });
 });

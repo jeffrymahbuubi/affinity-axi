@@ -22,7 +22,7 @@ describe("owned ledger", () => {
     markOwned([A, B], "run", { dir });
     const m = readOwned(dir);
     expect([...m.keys()].sort()).toEqual([A, B]);
-    expect(m.get(A)).toMatchObject({ uuid: A, by: "run", scratch: false });
+    expect(m.get(A)).toMatchObject({ uuid: A, by: "run" });
     expect(m.get(A)!.scope).toBe(scopeOf());
     expect(Number.isNaN(Date.parse(m.get(A)!.time))).toBe(false);
   });
@@ -40,13 +40,18 @@ describe("owned ledger", () => {
     expect([...readOwned(dir).keys()].sort()).toEqual([A, B]);
   });
 
-  it("a later line replaces an earlier one, but scratch stays true once set", () => {
-    markOwned([A], "doc new", { dir, scratch: true });
+  it("a later line replaces an earlier one", () => {
+    markOwned([A], "doc new", { dir });
     markOwned([A], "run", { dir });
-    expect(readOwned(dir).get(A)).toMatchObject({ by: "run", scratch: true });
-    markOwned([B], "run", { dir });
-    markOwned([B], "batch", { dir, scratch: true });
-    expect(readOwned(dir).get(B)).toMatchObject({ by: "batch", scratch: true });
+    expect(readOwned(dir).get(A)).toMatchObject({ by: "run" });
+  });
+
+  it("an old line that carries scratch still parses, and the field is dropped", () => {
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(ownedPath(dir), JSON.stringify({ time: "2026-01-01T00:00:00Z", uuid: A, by: "doc new", scratch: true, scope: "abc" }) + "\n");
+    const rec = readOwned(dir).get(A);
+    expect(rec).toMatchObject({ uuid: A, by: "doc new", scope: "abc" });
+    expect(rec).not.toHaveProperty("scratch");
   });
 
   it("lower-case input reads back upper-case", () => {

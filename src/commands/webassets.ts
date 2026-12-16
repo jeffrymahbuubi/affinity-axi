@@ -3,7 +3,7 @@
 // responsive sets) plus head.html, site.webmanifest and webassets.json.
 // Planning is pure (affinity/webassets.ts); this module runs the exports.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CommandModule } from "../cli/router.js";
 import type { Parsed } from "../cli/args.js";
@@ -11,25 +11,26 @@ import { resolveDocRef } from "../affinity/docref.js";
 import { ALT_TEXT_CHARS, NO_ALT_FLAG, altFor } from "../affinity/alt-text.js";
 import { EXPORT_AREA, LIST_ARTBOARDS, imageSize, type Dim } from "../affinity/export-area.js";
 import { INSPECT } from "../affinity/inspect-script.js";
+import { cleanSvgFile, svgCleanLine } from "../affinity/svg-clean-file.js";
 import { finalizeFile, metadataNote, type MetaOutcome } from "../affinity/metadata.js";
 import { readManifest, writeManifest } from "../affinity/manifest.js";
 import type { Inventory } from "../affinity/manifest-types.js";
-import { requireUnderDesktop, requireVisible, shown, userPath } from "../affinity/paths.js";
+import { requireUnderDesktop, shown } from "../affinity/paths.js";
+import { dropStaged, settleFile, stagedDirFor, stagedPairs, stagingReason, sweepStaged } from "../affinity/stage.js";
 import { recordsFor } from "../affinity/provenance.js";
 import { classify, resultText } from "../affinity/result.js";
 import { APP_INFO, LIST_DOCUMENTS, LIST_PRESETS } from "../affinity/scripts.js";
 import {
+  DEFAULT_APPLE,
   DEFAULT_MARK,
   DEFAULT_OG,
   DEFAULT_X,
+  DEFAULT_SVG_NAME,
   FAVICON_PNGS,
   ICO_EDGES,
   PRESET_PNG,
-  checkHref,
-  checkResponsive,
   headHtml,
   icoFromPngs,
-  normaliseTheme,
   planJobs,
   presetsNeeded,
   recordJson,
@@ -41,75 +42,14 @@ import {
   type Written,
 } from "../affinity/webassets.js";
 import { AxiError, UsageError } from "../output/errors.js";
+import { TransportError } from "../mcp/client.js";
 import { helpBlock } from "../output/suggest.js";
 import { emitKV, emitList, print } from "../output/toon.js";
 import type { AffinityClient, ConnectFn, DocInfo } from "../mcp/types.js";
 import { callJson } from "./run.js";
+import { parseOptions } from "./webassets-options.js";
 
 const BIN = "affinity-axi";
-
-interface Options {
-  outDir: string;
-  href: string;
-  theme: string;
-  flags: WebFlags;
-  noAlt: boolean;
-  url: string | undefined;
-}
-
-function str(parsed: Parsed, name: string): string | undefined {
-  const v = parsed.flags[name];
-  return typeof v === "string" ? v : undefined;
-}
-
-/** Validates every flag before any connection. */
-function parseOptions(parsed: Parsed): Options {
-  const outRaw = str(parsed, "out-dir");
-  if (outRaw === undefined || outRaw.trim() === "") {
-    throw new UsageError("--out-dir is required", "e.g. webassets <doc> --out-dir ~/Desktop/site --responsive hero");
-  }
-  const themeRaw = str(parsed, "theme") ?? "#ffffff";
-  const theme = normaliseTheme(themeRaw);
-  if (theme === null) throw new UsageError(`invalid --theme '${themeRaw}'`, "use a hex colour such as #1f2a44");
-  const spreadRaw = str(parsed, "spread");
-  if (spreadRaw !== undefined && !/^\d+$/.test(spreadRaw)) {
-    throw new UsageError(`invalid --spread '${spreadRaw}'`, "use a spread index starting at 0, e.g. --spread 0");
-  }
-  const noFavicons = parsed.flags["no-favicons"] === true;
-  const markFlag = str(parsed, "mark");
-  const ogFlag = str(parsed, "og");
-  const xFlag = str(parsed, "x");
-  for (const [flag, v] of [["mark", markFlag], ["og", ogFlag], ["x", xFlag]] as const) {
-    if (v !== undefined && v.trim() === "") throw new UsageError(`--${flag} needs an artboard name`, "pass the artboard name");
-  }
-  const mark = markFlag ?? DEFAULT_MARK;
-  const og = ogFlag ?? DEFAULT_OG;
-  const x = xFlag ?? DEFAULT_X;
-  const roles = noFavicons ? [og, x] : [mark, og, x];
-  if (new Set(roles.map((r) => r.toLowerCase())).size !== roles.length) {
-    throw new UsageError("--mark, --og and --x name the same artboard twice", "give each role its own artboard");
-  }
-  const respRaw = str(parsed, "responsive");
-  const responsive = respRaw === undefined ? [] : respRaw.split(",").map((s) => s.trim());
-  checkResponsive(responsive, roles);
-  const href = checkHref(str(parsed, "href") ?? "/");
-  return {
-    outDir: userPath(outRaw),
-    href,
-    theme,
-    noAlt: parsed.flags["no-alt"] === true,
-    url: str(parsed, "url"),
-    flags: {
-      mark,
-      og,
-      x,
-      explicit: { mark: markFlag !== undefined, og: ogFlag !== undefined, x: xFlag !== undefined },
-      responsive,
-      noFavicons,
-      spread: spreadRaw === undefined ? 0 : Number(spreadRaw),
-    },
-  };
-}
 
 async function runScript(client: AffinityClient, script: string, what: string): Promise<string> {
   const result = await client.callTool("execute_script", { script });
@@ -246,10 +186,13 @@ export function make(connect: ConnectFn): CommandModule {
       summary: "Export website launch files from named artboards: favicons, OG and X cards, @1x/@2x sets, head.html",
       args: [{ name: "doc", required: true, description: "session UUID, unique UUID prefix (8+ chars) or 'current'" }],
       flags: [
-        { name: "out-dir", type: "string", description: "folder for the files; must be inside the Desktop folder (created if missing, files overwritten)" },
+        { name: "out-dir", type: "string", description: "folder for the files; must be inside the Desktop folder (created if missing, files overwritten); a dot-folder works: the files go through a temp folder on the Desktop" },
         { name: "mark", type: "string", description: `square mark artboard for the favicon set (default '${DEFAULT_MARK}')` },
         { name: "og", type: "string", description: `Open Graph card artboard (default '${DEFAULT_OG}')` },
         { name: "x", type: "string", description: `X card artboard (default '${DEFAULT_X}')` },
+        { name: "apple", type: "string", description: `artboard for apple-touch-icon.png, used when it exists (default '${DEFAULT_APPLE}'; else the mark)` },
+        { name: "svg-name", type: "string", description: `file name of the SVG favicon (default ${DEFAULT_SVG_NAME}); head.html links it` },
+        { name: "svg-clean", type: "boolean", description: "clean the SVG favicon: artboard-local coordinates and presentation attributes; the artboard fill is kept" },
         { name: "responsive", type: "string", description: "comma list of artboards exported as name.png, name@2x.png, name.webp, name@2x.webp" },
         { name: "href", type: "string", description: "URL prefix written into head.html and site.webmanifest (default /)" },
         { name: "theme", type: "string", description: "theme colour for site.webmanifest, hex (default #ffffff)" },
@@ -262,12 +205,12 @@ export function make(connect: ConnectFn): CommandModule {
         `${BIN} webassets current --out-dir ~/Desktop/site`,
         `${BIN} webassets 70E876CB --out-dir ~/Desktop/site --responsive hero --href https://example.com/`,
         `${BIN} webassets current --out-dir ~/Desktop/site --no-favicons --og social`,
+        `${BIN} webassets current --out-dir ~/Desktop/site --svg-name favicon.svg`,
       ],
     },
     async run(parsed: Parsed): Promise<number> {
       const [ref] = parsed.positionals as [string];
       const opts = parseOptions(parsed);
-      requireVisible(opts.outDir, "--out-dir");
       const { flags } = opts;
 
       const client = await connect({ url: opts.url });
@@ -279,6 +222,12 @@ export function make(connect: ConnectFn): CommandModule {
       const bytesOf = new Map<string, Buffer>();
       const outcomes: MetaOutcome[] = [];
       let touchOpaque = false;
+      let markName: string | undefined;
+      // work = where Affinity and Node write first: the real folder, or a temp folder on the Desktop for a dot-folder
+      let work = opts.outDir;
+      let staged = false;
+      let stageDir: string | null = null; // the temp folder this run created; the only folder a failure may remove
+      const leftovers: string[] = [];
       try {
         const presets = await callJson<string[]>(client, LIST_PRESETS, "listing export presets");
         for (const need of presetsNeeded(flags)) {
@@ -288,18 +237,28 @@ export function make(connect: ConnectFn): CommandModule {
         }
         const app = await callJson<{ version: string; desktop: string }>(client, APP_INFO, "reading Affinity app info");
         requireUnderDesktop(app.desktop, opts.outDir, "--out-dir", "write-folder");
+        staged = stagingReason(opts.outDir, app.desktop) !== null;
         const listing = await callJson<{ current: string | null; documents: DocInfo[] }>(client, LIST_DOCUMENTS, "listing documents");
         doc = resolveDocRef(ref, listing.documents, listing.current);
         const boards = await listBoards(client, doc, flags.spread);
         const picked = selectBoards(boards, flags).picks;
+        markName = picked.find((q) => q.kind === "mark")?.board.name;
 
-        mkdirSync(opts.outDir, { recursive: true });
+        if (staged) {
+          leftovers.push(...sweepStaged(app.desktop).stuck);
+          stageDir = stagedDirFor(app.desktop);
+          work = stageDir;
+        } else mkdirSync(opts.outDir, { recursive: true });
         const unique = [...new Map(picked.map((p) => [p.board.index, p.board])).values()];
-        const natural = await probe(client, doc, unique, flags.spread, opts.outDir);
+        const natural = await probe(client, doc, unique, flags.spread, work);
         for (const p of picked) {
           const dim = natural.get(p.board.index)!;
           if (p.kind === "mark" && dim.width !== dim.height) {
             throw new UsageError(`mark artboard '${p.board.name}' is ${dimText(dim)}, not square`, "resize the artboard to a square (e.g. 512x512) or pass --mark <name> for another one");
+          }
+          if (p.kind === "apple" && dim.width !== dim.height) {
+            if (flags.explicit.apple) throw new UsageError(`apple artboard '${p.board.name}' is ${dimText(dim)}, not square`, "resize the artboard to a square (e.g. 180x180) or pass --apple <name> for another one");
+            notes.push(`artboard '${p.board.name}' is ${dimText(dim)}, not square; apple-touch-icon uses '${markName}'`);
           }
           if (p.kind === "og" && (dim.width !== 1200 || dim.height !== 630)) notes.push(`og artboard '${p.board.name}' is ${dimText(dim)}; Open Graph cards are 1200x630`);
           if (p.kind === "x" && (dim.width !== 1200 || (dim.height !== 600 && dim.height !== 630))) {
@@ -311,11 +270,12 @@ export function make(connect: ConnectFn): CommandModule {
         if (jobs.length === 0) throw new UsageError("nothing to export: no mark, og, x-card or responsive artboard found", "name artboards mark, og and x-card, or pass --responsive <name>");
         const alts = opts.noAlt ? new Map<string, string>() : await altStubs(client, doc, [...new Set(jobs.map((j) => j.artboard))], notes);
         for (const j of jobs) {
-          const file = join(opts.outDir, j.file);
+          const file = join(work, j.file);
           const script = EXPORT_AREA(doc.uuid, j.preset, file, j.area, j.size);
           const what = `export of ${j.file} (artboard '${j.artboard}') failed`;
           await runScript(client, script, what);
           outcomes.push(finalizeFile(file, {})); // strip Affinity's XMP; webassets embeds no credit
+          if (opts.svgClean && /\.svg$/i.test(j.file)) notes.push(`svg: ${svgCleanLine(cleanSvgFile(file, {}))}`);
           let buf = readBytes(file, `export of ${j.file}`);
           if (j.file === TOUCH_FILE && pngHasAlpha(buf)) {
             // Alpha means the document background is transparent, and iOS paints that black: export again opaque.
@@ -343,20 +303,29 @@ export function make(connect: ConnectFn): CommandModule {
             ...(alt !== undefined ? { alt } : {}),
           });
         }
+      } catch (err) {
+        throw stageDir !== null ? afterFailure(err, stageDir, false) : err;
       } finally {
         client.close();
       }
 
       const put = (role: string, file: string, text: string | Buffer): void => {
-        writeFileSync(join(opts.outDir, file), text);
+        writeFileSync(join(work, file), text);
         written.push({ role, file, size: "", bytes: Buffer.byteLength(text) });
       };
       if (!flags.noFavicons) {
         const ico = icoFromPngs(ICO_EDGES.map((edge) => ({ size: edge, png: bytesOf.get(FAVICON_PNGS.find((f) => f.edge === edge)!.file)! })));
-        writeFileSync(join(opts.outDir, "favicon.ico"), ico);
+        writeFileSync(join(work, "favicon.ico"), ico);
         written.push({ role: "favicon", file: "favicon.ico", size: ICO_EDGES.join("+"), bytes: ico.length });
         put("webmanifest", "site.webmanifest", webManifestJson(written, opts.href, opts.theme, siteName(doc.title)));
-        notes.push(
+        const touchJob = jobs.find((j) => j.file === TOUCH_FILE);
+        if (touchJob && touchJob.artboard !== markName) {
+          notes.push(
+            touchOpaque
+              ? `apple-touch-icon comes from artboard '${touchJob.artboard}', exported opaque (iOS shows transparency as black); fill the artboard edge to edge`
+              : `apple-touch-icon comes from artboard '${touchJob.artboard}' (full bleed; iOS rounds the corners itself)`,
+          );
+        } else notes.push(
           touchOpaque
             ? "apple-touch-icon is exported opaque (iOS shows transparency as black); its ground is the mark artboard fill, else the document background"
             : "apple-touch-icon uses the artboard fill as its ground; give the mark artboard a fill",
@@ -368,8 +337,22 @@ export function make(connect: ConnectFn): CommandModule {
       const generated = recordsFor(doc.uuid, process.cwd(), { docPath: doc.path }).length > 0;
       if (generated) notes.push("document has generative provenance; webassets writes no metadata or sidecars, use 'export' for tagged files");
       const jsonPath = join(opts.outDir, "webassets.json");
-      writeFileSync(jsonPath, recordJson(doc.uuid, new Date().toISOString(), written, skipped, notes));
-      const files = [...written, { role: "record", file: "webassets.json", size: "", bytes: statBytes(jsonPath) }];
+      const workJson = join(work, "webassets.json");
+      try {
+        writeFileSync(workJson, recordJson(doc.uuid, new Date().toISOString(), written, skipped, notes));
+      } catch (err) {
+        throw stageDir !== null ? afterFailure(err, stageDir, false) : err;
+      }
+      const files = [...written, { role: "record", file: "webassets.json", size: "", bytes: statBytes(workJson) }];
+      if (stageDir !== null) {
+        // every export succeeded: land all files together, then remove the temp folder
+        try {
+          for (const f of readdirSync(work)) settleFile(join(work, f), join(opts.outDir, f));
+        } catch (err) {
+          throw afterFailure(err, stageDir, true);
+        }
+        leftovers.push(...dropStaged([stageDir]));
+      }
 
       recordExports(doc, jobs, written, opts.outDir, generated);
 
@@ -378,6 +361,7 @@ export function make(connect: ConnectFn): CommandModule {
         emitList("files", files.map((f) => ({ ...f })), ["role", "file", "size", "bytes"]),
         emitKV([["manifest", shown(jsonPath)], ["head", shown(join(opts.outDir, "head.html"))]]),
       ];
+      if (staged) parts.push(emitKV(stagedPairs(leftovers)));
       if (skipped.length > 0) parts.push(`skipped[${skipped.length}]: ${skipped.join("; ")}`);
       for (const n of notes) parts.push(`note: ${n}`);
       if (!/^https?:\/\//.test(opts.href) && written.some((w) => w.file === "og.png" || w.file === "x-card.png")) {
@@ -394,6 +378,18 @@ export function make(connect: ConnectFn): CommandModule {
       return 0;
     },
   };
+}
+
+/**
+ * The error to throw after a failure while the files sit in the Desktop temp folder: the folder is removed,
+ * except after a timed-out call (Affinity may still write into it) or a failed move (it holds the finished files).
+ */
+function afterFailure(err: unknown, work: string, keep: boolean): unknown {
+  if (err instanceof TransportError && /timed out/.test(err.message)) {
+    return new AxiError(`${err.message}; Affinity may still write into ${shown(work)} later, delete that folder when it is idle`, "retry once Affinity is idle");
+  }
+  if (!keep) dropStaged([work]);
+  return err;
 }
 
 /** Document title without the .af suffix; empty for an untitled document ("<Untitled>"). */

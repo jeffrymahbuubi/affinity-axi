@@ -130,8 +130,26 @@ describe("requireVisible", () => {
     expect(err.exitCode).toBe(2);
     expect(err.message).toBe(`save path is inside a hidden folder or file ('.cache'): ${slash(p)}`);
     expect(err.suggestion).toBe(
-      "Affinity refuses dot-prefixed paths such as .affinity-axi/; choose a path whose folders and file name do not start with a dot",
+      "Affinity cannot read or save inside dot-folders: use a path whose folders and file name do not start with a dot (image, PDF and SVG exports may target dot-folders; .af saves and files Affinity reads may not)",
     );
+  });
+
+  it("has one suggestion per access kind and the same message line", () => {
+    const p = "/a/.cache/x.af";
+    const sug = (access?: "save" | "save-folder" | "read"): string | undefined =>
+      usage(() => requireVisible(p, "save path", "/vis", access)).suggestion;
+    expect(sug("save")).toBe(
+      "Affinity cannot save inside a dot-folder, and a saved .af stays bound to the path it was saved to, so it is not staged: save it in a visible folder under the Desktop (image, PDF and SVG exports may target dot-folders)",
+    );
+    expect(sug("save-folder")).toBe(
+      "this folder receives saved .af files, which Affinity cannot write inside a dot-folder: use a visible folder under the Desktop and copy the exports from there",
+    );
+    expect(sug("read")).toBe(
+      "Affinity cannot read files inside a dot-folder: copy the file to a visible folder under the Desktop and pass that path",
+    );
+    for (const a of ["save", "save-folder", "read"] as const) {
+      expect(usage(() => requireVisible(p, "save path", "/vis", a)).message).toBe(`save path is inside a hidden folder or file ('.cache'): ${slash(p)}`);
+    }
   });
 
   it("prints a join()-built path with no backslash", () => {
@@ -152,7 +170,7 @@ describe("requireVisible with a hidden current folder", () => {
   const hid = (): string => join(root, ".hid");
   const suggestion = (p: string, cwd: string): string | undefined => usage(() => requireVisible(p, "save path", cwd)).suggestion;
   const OLD =
-    "Affinity refuses dot-prefixed paths such as .affinity-axi/; choose a path whose folders and file name do not start with a dot";
+    "Affinity cannot read or save inside dot-folders: use a path whose folders and file name do not start with a dot (image, PDF and SVG exports may target dot-folders; .af saves and files Affinity reads may not)";
 
   it("points at ~/Desktop/<tail> and strips a leading Desktop segment", () => {
     expect(suggestion(join(hid(), "Desktop", "x.af"), hid())).toBe(
@@ -166,6 +184,7 @@ describe("requireVisible with a hidden current folder", () => {
   it("keeps the old suggestion for a hidden segment below cwd, a path outside cwd and a visible cwd", () => {
     expect(suggestion(join(hid(), ".cache", "x.af"), hid())).toBe(OLD);
     expect(suggestion(join(root, ".other", "x.af"), hid())).toBe(OLD);
+    expect(usage(() => requireVisible(join(hid(), "Desktop", "x.af"), "save path", hid(), "save")).suggestion).toContain("give a path under the Desktop instead");
     const top = parse(root).root;
     expect(suggestion(join(top, "vis", ".c", "x.af"), join(top, "vis"))).toBe(OLD);
   });

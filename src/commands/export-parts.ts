@@ -3,7 +3,7 @@
 // that file stays under the line cap; behaviour is unchanged.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { Parsed } from "../cli/args.js";
 import { altFor, ALT_TEXT_CHARS, type AltArea } from "../affinity/alt-text.js";
@@ -14,6 +14,7 @@ import { INSPECT } from "../affinity/inspect-script.js";
 import { readManifest, writeManifest } from "../affinity/manifest.js";
 import type { Inventory } from "../affinity/manifest-types.js";
 import { shown } from "../affinity/paths.js";
+import { settleFile, stagedFileFor, stagingReason, type BeforeLand } from "../affinity/stage.js";
 import { classify, resultText } from "../affinity/result.js";
 import { AxiError, UsageError } from "../output/errors.js";
 import { helpBlock } from "../output/suggest.js";
@@ -158,6 +159,11 @@ export function tempNameFor(path: string): string {
   return join(dirname(path), `${basename(path, ext)}.axi-tmp-${randomBytes(3).toString("hex")}${ext}`);
 }
 
+/** Where one export is written first: a Desktop temp file for a staged target (dot-folder), else the sibling temp. */
+export function workNameFor(path: string, desktop: string): string {
+  return stagingReason(path, desktop) !== null ? stagedFileFor(desktop, path) : tempNameFor(path);
+}
+
 /**
  * After an export call timed out: removes whatever exists under the temp name `tmp` now (and, in page mode,
  * every temp page file written since `startedMs`); returns the error to throw. The target `path` is never
@@ -179,32 +185,35 @@ export function afterTimeout(err: unknown, path: string, tmp: string, pageMode: 
   );
 }
 
-function moveOnto(from: string, to: string): string {
-  try {
-    renameSync(from, to); // replaces an older file
-  } catch {
-    throw new AxiError(`cannot move the finished export ${shown(from)} to ${shown(to)}`, "check the folder is writable and retry");
-  }
-  return to;
-}
-
 /**
- * After a successful export script that wrote to `tmp`: renames the file (or, in page mode, every page file
- * `<tmpstem>_<k><ext>`) to its final name. Returns the final page files of a multi-page export, else null
+ * After a successful export script that wrote to `tmp`: moves the file (or, in page mode, every page file
+ * `<tmpstem>_<k><ext>`) to its final name (settleFile: rename, or copy across volumes). `opts.before` runs on each
+ * finished file first; a work file that cannot be deleted is pushed to `opts.leftovers`. Returns the final page files of a multi-page export, else null
  * (the single file is now at `path`).
  */
-export function settleExport(tmp: string, path: string, pageMode: "whole" | "spread" | null, startedMs: number): string[] | null {
+export function settleExport(
+  tmp: string,
+  path: string,
+  pageMode: "whole" | "spread" | null,
+  startedMs: number,
+  opts: { before?: BeforeLand; leftovers?: string[] } = {},
+): string[] | null {
+  const land = (work: string, to: string): string => {
+    const r = settleFile(work, to, opts.before);
+    if (r.leftover !== null) opts.leftovers?.push(r.leftover);
+    return to;
+  };
   const pages = pageMode === null ? null : recoverPages(tmp, pageMode, startedMs);
   if (pages === null) {
     if (!existsSync(tmp)) throw new AxiError(`export reported success but ${shown(path)} was not written`, "check the folder exists and retry");
-    moveOnto(tmp, path);
+    land(tmp, path);
     return null;
   }
   const ext = extname(path);
   const stem = basename(path, ext);
   return pages.map((p) => {
     const k = /_(\d+)$/.exec(basename(p, ext))?.[1] ?? "1";
-    return moveOnto(p, join(dirname(path), `${stem}_${k}${ext}`));
+    return land(p, join(dirname(path), `${stem}_${k}${ext}`));
   });
 }
 

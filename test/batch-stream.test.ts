@@ -129,7 +129,7 @@ describe("batch renamed list", () => {
   it("lists at most 10 rows and names the total", async () => {
     stubTemplate();
     const slugs = Array.from({ length: 12 }, (_, i) => `Name ${i}`);
-    const r = await runCommand(batch, [write("t.js", TEMPLATE), "--data", write("d.json", data(slugs)), "--key", "slug"]);
+    const r = await runCommand(batch, [write("t.js", TEMPLATE), "--data", write("d.json", data(slugs)), "--key", "slug", "--keep-open"]);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("renamed[10 of 12 total]{value,key}:");
     expect(r.stdout).toContain("  Name 9,Name-9\n");

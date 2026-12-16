@@ -1,12 +1,16 @@
 command: affinity-axi doc close
-summary: Close a clean document; refuses unsaved ones (the SDK cannot discard)
+summary: Close a document that has no unsaved changes (doc save it first); --mine closes every clean document affinity-axi created from this folder
 args[1]{name,required,description}:
-  doc,yes,"session UUID, unique UUID prefix (8+ chars) or 'current'"
-flags[2]{flag,default,description}:
+  doc,no,"session UUID, unique UUID prefix (8+ chars) or 'current'; not with --mine"
+flags[5]{flag,default,description}:
+  --mine,,close every open document affinity-axi created from this folder that has no unsaved changes; unsaved ones are kept and listed
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
+  --brief,,accepted for loops; the output is already the one closed: line
+  --quiet,,same as --brief
   --help,,show this help
-examples[1]:
+examples[2]:
   affinity-axi doc close 70E876CB
+  affinity-axi doc close --mine
 output[2]:
   dirty: false
   closed: <uuid>

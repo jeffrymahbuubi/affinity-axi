@@ -8,17 +8,19 @@
 // PDF/X presets export the trim area only; "PDF (press ready)" keeps the bleed
 // (MediaBox = trim + bleed). Crop marks are proof-sheet geometry (axiPrintSheet).
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { CommandModule } from "../cli/router.js";
 import type { Parsed } from "../cli/args.js";
 import { resolveDocRef } from "../affinity/docref.js";
 import { EXPORT_AREA, LIST_ARTBOARDS, type AreaSpec } from "../affinity/export-area.js";
 import { readManifest, writeManifest } from "../affinity/manifest.js";
 import { externalPdfInfo, preflightPdf, type PreflightRow } from "../affinity/preflight.js";
-import { requireUnderDesktop, requireVisible, shown, userPath } from "../affinity/paths.js";
+import { requireUnderDesktop, shown, userPath } from "../affinity/paths.js";
+import { dropStaged, lateNote, settleFile, stagedFileFor, stagedPairs, stagingReason, sweepStaged } from "../affinity/stage.js";
 import { classify, resultText } from "../affinity/result.js";
 import { APP_INFO, LIST_DOCUMENTS, LIST_PRESETS } from "../affinity/scripts.js";
 import { AxiError, UsageError } from "../output/errors.js";
+import { TransportError } from "../mcp/client.js";
 import { helpBlock } from "../output/suggest.js";
 import { emitBlock, emitKV, emitList, print } from "../output/toon.js";
 import type { AffinityClient, ConnectFn, DocInfo } from "../mcp/types.js";
@@ -99,7 +101,7 @@ export function make(connect: ConnectFn): CommandModule {
       summary: "Export a press PDF (default PDF/X-4) and preflight it offline: boxes, bleed, colour, fonts",
       args: [{ name: "doc", required: true, description: "session UUID, unique UUID prefix (8+ chars) or 'current'" }],
       flags: [
-        { name: "out", type: "string", description: "output .pdf path inside the Desktop folder (required)" },
+        { name: "out", type: "string", description: "output .pdf path inside the Desktop folder (required; a dot-folder works through a Desktop temp file)" },
         { name: "preset", type: "string", default: DEFAULT_PRESET, description: `a PDF export preset (see: ${BIN} presets); PDF/X presets export the trim area only, 'PDF (press ready)' keeps the bleed` },
         { name: "artboard", type: "string", description: "export one artboard by name instead of the whole document" },
         { name: "spread", type: "string", description: "spread index from 0: the spread to export, or the spread holding --artboard" },
@@ -118,7 +120,6 @@ export function make(connect: ConnectFn): CommandModule {
       if (typeof rawOut !== "string" || rawOut.trim() === "") throw new UsageError("--out is required", USAGE);
       if (!rawOut.toLowerCase().endsWith(".pdf")) throw new UsageError(`--out must be a .pdf path, got '${shown(rawOut)}'`, USAGE);
       const out = userPath(rawOut);
-      requireVisible(out, "output path");
       const preset = String(parsed.flags["preset"] ?? DEFAULT_PRESET);
       if (!/^pdf/i.test(preset)) {
         throw new UsageError(`preset '${preset}' is not a PDF preset`, `print writes PDFs; use '${DEFAULT_PRESET}', 'PDF/X-1a:2003' or 'PDF (press ready)', or '${BIN} export' for other formats`);
@@ -136,6 +137,9 @@ export function make(connect: ConnectFn): CommandModule {
       let doc: DocInfo;
       let area: AreaSpec | null;
       let format: string | undefined;
+      const leftovers: string[] = [];
+      let staged = false;
+      let work = out;
       try {
         const presets = await callJson<string[]>(client, LIST_PRESETS, "listing export presets");
         if (!presets.includes(preset)) {
@@ -144,6 +148,11 @@ export function make(connect: ConnectFn): CommandModule {
         }
         const app = await callJson<{ version: string; desktop: string }>(client, APP_INFO, "reading Affinity app info");
         requireUnderDesktop(app.desktop, out, "output path", "write-file");
+        staged = stagingReason(out, app.desktop) !== null;
+        if (staged) {
+          leftovers.push(...sweepStaged(app.desktop).stuck);
+          work = stagedFileFor(app.desktop, out);
+        }
         const listing = await callJson<{ current: string | null; documents: DocInfo[] }>(client, LIST_DOCUMENTS, "listing documents");
         doc = resolveDocRef(ref, listing.documents, listing.current);
         area = await areaFor(client, doc, artboard, spread);
@@ -155,9 +164,24 @@ export function make(connect: ConnectFn): CommandModule {
             format = undefined;
           }
         }
-        await runScript(client, EXPORT_AREA(doc.uuid, preset, out, area, null), "export failed");
+        await runScript(client, EXPORT_AREA(doc.uuid, preset, work, area, null), "export failed");
+      } catch (err) {
+        if (staged) {
+          const stuck = dropStaged([work]);
+          leftovers.push(...stuck);
+          if (err instanceof TransportError && /timed out/.test(err.message)) {
+            throw new AxiError(`${err.message}; ${lateNote(work)}`, err.suggestion ?? "retry, or raise the timeout");
+          }
+        }
+        throw err;
       } finally {
         client.close();
+      }
+
+      if (staged) {
+        if (!existsSync(work)) throw new AxiError(`export reported success but ${shown(out)} was not written`, "check the folder exists and retry");
+        const landed = settleFile(work, out);
+        if (landed.leftover) leftovers.push(landed.leftover);
       }
 
       let bytes: Buffer;
@@ -189,6 +213,7 @@ export function make(connect: ConnectFn): CommandModule {
         ["bytes", bytes.length],
       ];
       if (cmyk) kv.push(["format", format ?? "unknown"]);
+      if (staged) kv.push(...stagedPairs(leftovers));
       const failed = rows.some((r) => r.status === "fail");
       print(
         [

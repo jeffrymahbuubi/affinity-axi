@@ -151,18 +151,6 @@ describe("batch --timing", () => {
     expect(rowOf(r.stdout, "a")).toContain("list=");
   });
 
-  it("--discard --export times discard-close (and discard-save when dirty), not save or close", async () => {
-    let closes = 0;
-    stub({ closeStatus: () => (++closes % 2 === 1 ? "dirty" : "closed") });
-    const r = await runCommand(batch, batchArgs(["--export", "PNG", "--out-dir", out(), "--discard", "--limit", "1", "--timing"]));
-    expect(r.code).toBe(0);
-    const cell = rowOf(r.stdout, "a").split(",")[4]!;
-    expect(cell).toContain("discard-close=");
-    expect(cell).toContain("discard-save=");
-    expect(cell).not.toMatch(/(^| )save=/);
-    expect(cell).not.toMatch(/(^| )close=/);
-  });
-
   it("the timing list follows the summary, precedes help, ends with other and total, and parses", async () => {
     stub();
     const r = await runCommand(batch, batchArgs([...full(), "--timing"]));

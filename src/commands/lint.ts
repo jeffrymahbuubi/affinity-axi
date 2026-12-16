@@ -9,6 +9,7 @@ import type { Parsed } from "../cli/args.js";
 import { BRAND_FLAG, loadBrand, resolveBrandRef, type BrandKit } from "../affinity/brand.js";
 import { resolveDocRef } from "../affinity/docref.js";
 import { INSPECT } from "../affinity/inspect-script.js";
+import { fontMissingHelp } from "../affinity/font-hint.js";
 import { lintInventory, type Finding } from "../affinity/lint.js";
 import { shown } from "../affinity/paths.js";
 import type { Inventory } from "../affinity/manifest-types.js";
@@ -105,7 +106,9 @@ export function make(connect: ConnectFn): CommandModule {
       else lines.push(emitList("lint", findings as unknown as Array<Record<string, unknown>>, FIELDS));
       if (skipped > 0) lines.push(`note: ${skipped} text nodes skipped (no solid fill)`);
       lines.push(`summary: ${errors} errors, ${warnings} warnings`);
-      lines.push(helpBlock([`${BIN} inspect ${uuid8} --named`, `${BIN} lint ${uuid8} --strict`]));
+      const lintHelps = [`${BIN} inspect ${uuid8} --named`, `${BIN} lint ${uuid8} --strict`];
+      if (findings.some((f: Finding) => f.check === "font-missing")) lintHelps.push(...fontMissingHelp((inv.missingFonts ?? []).map((m) => m.font)));
+      lines.push(helpBlock(lintHelps));
       print(lines.join("\n"));
       return errors > 0 ? 1 : 0;
     },

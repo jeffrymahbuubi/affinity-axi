@@ -5,12 +5,12 @@ import type { CommandModule } from "../cli/router.js";
 import type { Parsed } from "../cli/args.js";
 import { BRAND_FLAG, injectBrand, loadBrand, resolveBrandRef, type BrandKit } from "../affinity/brand.js";
 import { markOwned } from "../affinity/owned.js";
-import { FINISH_FLAGS, discardHelp, finishFailed, finishOk, parseFinish, preCheck, type FinishResult } from "./run-finish.js";
+import { FINISH_FLAGS, FINISH_REMOVED, finishFailed, finishOk, parseFinish, preCheck, type FinishResult } from "./run-finish.js";
 import { shown } from "../affinity/paths.js";
 import { refusalMessage, refusalSuggestion, scanForAi, scanForBlocking } from "../affinity/guard.js";
 import { withHelpers } from "../affinity/helpers.js";
 import { appendProvenance, extractUuids, sha256 } from "../affinity/provenance.js";
-import { openedDocs, provenanceLabel, runDocHelp, scanMarkers, tildeHint, withGenerativeShim, type Called } from "./run-parts.js";
+import { fontHint, openedDocs, provenanceLabel, runDocHelp, scanMarkers, tildeHint, withGenerativeShim, type Called } from "./run-parts.js";
 import { appendRun } from "../affinity/runlog.js";
 import type { BrandRef, RunRecord } from "../affinity/manifest-types.js";
 import { classify, resultText } from "../affinity/result.js";
@@ -20,7 +20,7 @@ import { helpBlock } from "../output/suggest.js";
 import { emitBlock, emitKV, emitList, print } from "../output/toon.js";
 import { truncate, truncationNote } from "../output/truncate.js";
 import { TransportError } from "../mcp/client.js";
-import { enterRun, recoverDiscard, recoveryReport } from "./recover.js";
+import { leftOpenReport, listLeftOpen } from "./left-open.js";
 import type { AffinityClient, ConnectFn } from "../mcp/types.js";
 
 const OUTPUT_LIMIT = 1500;
@@ -163,6 +163,7 @@ export function make(connect: ConnectFn): CommandModule {
       name: "run",
       summary: "Run a script file in Affinity and print its console output",
       args: [{ name: "file", required: true, description: "path to the .js script" }],
+      removed: FINISH_REMOVED,
       flags: [
         { name: "args", type: "string", description: "JSON injected as `const ARGS = <json>;` on line 1 (without it ARGS is {})" },
         { name: "args-file", type: "string", description: "path to a JSON file injected like --args (read by the CLI)" },
@@ -256,7 +257,6 @@ export function make(connect: ConnectFn): CommandModule {
 
       const url = typeof parsed.flags["url"] === "string" ? parsed.flags["url"] : undefined;
       const client = await connect({ url });
-      const leave = enterRun();
       let text: string;
       let outcome: ReturnType<typeof classify>;
       const started = Date.now();
@@ -277,14 +277,14 @@ export function make(connect: ConnectFn): CommandModule {
       let called: Called = false;
       let opened: DocListing["documents"] = [];
       let fin: FinishResult | undefined;
-      // After a call that threw: with --discard, reconnect and drop the documents the run created (prints; never throws).
-      const recover = async (before: DocListing | null, desktop: string): Promise<void> => {
-        if (!finish?.discard) return;
+      let desktop: string | undefined;
+      // After a call that threw: reconnect, list what the run left open and record it; closes nothing (prints; never throws).
+      const recover = async (before: DocListing | null): Promise<void> => {
         let lines: string[];
         let helps: string[] = [];
-        if (before === null) lines = ["recovery: skipped: the open documents could not be listed before the run", "discarded: none"];
+        if (before === null) lines = ["recovery: skipped: the open documents could not be listed before the run"];
         else {
-          const rep = recoveryReport(await recoverDiscard({ connect, url, known: new Set(before.documents.map((d) => d.uuid.toUpperCase())), desktop, by: "run", quietMs: timeoutMs }));
+          const rep = leftOpenReport(await listLeftOpen({ connect, url, known: new Set(before.documents.map((d) => d.uuid.toUpperCase())), by: "run" }));
           lines = rep.lines;
           helps = rep.helps;
         }
@@ -293,7 +293,7 @@ export function make(connect: ConnectFn): CommandModule {
       try {
         // Before the call, so a failed run can name the documents it left open.
         const before = await listDocs(client);
-        const desktop = finish ? await preCheck(client, finish, file, before) : "";
+        if (finish) desktop = await preCheck(client, finish, file, before);
         try {
           const result = await client.callTool("execute_script", { script: source }, { timeoutMs });
           outcome = classify(result);
@@ -304,7 +304,7 @@ export function make(connect: ConnectFn): CommandModule {
           ms = Date.now() - started;
           const timedOut = err instanceof TransportError && /timed out/.test(err.message);
           logged(timedOut ? "timeout" : "error", "", null);
-          await recover(before, desktop);
+          await recover(before);
           throw err;
         }
         ms = Date.now() - started;
@@ -325,19 +325,18 @@ export function make(connect: ConnectFn): CommandModule {
           try {
             fin =
               outcome.kind === "ok"
-                ? await finishOk(client, finish, { desktop, text, opened, listing, timeoutMs, brand: bk })
-                : await finishFailed(client, finish, { desktop, opened, listingsRead: before !== null && listing !== null });
+                ? await finishOk(client, finish, { text, opened, listing, timeoutMs, brand: bk, ...(desktop !== undefined ? { desktop } : {}) })
+                : finishFailed(opened);
           } catch (err) {
-            if (err instanceof TransportError) await recover(before, desktop);
+            if (err instanceof TransportError) await recover(before);
             throw err;
           }
         }
-        if (before && !fin?.guarded) {
+        if (before) {
           const gone = new Set(fin?.gone ?? []);
           markOwned(opened.filter((d) => d.path === "" && !gone.has(d.uuid.toUpperCase())).map((d) => d.uuid), "run");
         }
       } finally {
-        leave();
         client.close();
       }
 
@@ -380,8 +379,6 @@ export function make(connect: ConnectFn): CommandModule {
       else {
         helps.push(...runDocHelp(BIN, outcome.kind === "ok", text, stillOpen));
         if (outcome.kind !== "ok") {
-          const line = discardHelp(stillOpen);
-          if (line) helps.push(line);
           if (fin?.helps) helps.push(...fin.helps);
         }
       }
@@ -395,6 +392,7 @@ export function make(connect: ConnectFn): CommandModule {
       }
       const tilde = tildeHint(text, userSource, argsJson);
       if (tilde) helps.push(tilde);
+      helps.push(...fontHint(outcome.kind === "exception" ? `${outcome.error}\n${text}` : text));
       if (fin) out.push(...fin.lines);
       if (helps.length > 0) out.push(helpBlock(helps));
       print(out.join("\n"));
