@@ -49,7 +49,8 @@ export type SseFailure = "refused" | "status" | "timeout" | "closed" | "network"
 
 /** Failure to open the stream or to receive the endpoint frame. */
 export class SseError extends Error {
-  constructor(message: string, readonly reason: SseFailure) {
+  /** `tcp` is true once the request's socket had connected. */
+  constructor(message: string, readonly reason: SseFailure, readonly tcp = false) {
     super(message);
   }
 }
@@ -81,6 +82,7 @@ export function openSse(base: string, handlers: SseHandlers, timeoutMs: number):
     let ready = false;
     let settled = false;
     let closed = false;
+    let tcp = false;
     const parser = new FrameParser();
 
     const fail = (err: SseError) => {
@@ -91,11 +93,18 @@ export function openSse(base: string, handlers: SseHandlers, timeoutMs: number):
       reject(err);
     };
     const timer = setTimeout(
-      () => fail(new SseError(`no endpoint frame within ${timeoutMs} ms`, "timeout")),
+      () =>
+        fail(
+          new SseError(
+            tcp ? `no endpoint frame within ${timeoutMs} ms` : `no TCP connection within ${timeoutMs} ms`,
+            "timeout",
+            tcp,
+          ),
+        ),
       timeoutMs,
     );
     const ended = (why: string) => {
-      if (!ready) return fail(new SseError(`stream ended before endpoint frame (${why})`, "closed"));
+      if (!ready) return fail(new SseError(`stream ended before endpoint frame (${why})`, "closed", tcp));
       if (closed) return;
       closed = true;
       handlers.onClose(why);
@@ -104,7 +113,7 @@ export function openSse(base: string, handlers: SseHandlers, timeoutMs: number):
     req = request(`${base}/sse`, { headers: { Accept: "text/event-stream" }, agent: false }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
-        fail(new SseError(`HTTP ${res.statusCode} from /sse`, "status"));
+        fail(new SseError(`HTTP ${res.statusCode} from /sse`, "status", true));
         return;
       }
       res.setEncoding("utf8");
@@ -132,7 +141,11 @@ export function openSse(base: string, handlers: SseHandlers, timeoutMs: number):
     req.on("error", (e: NodeJS.ErrnoException) => {
       if (ready) return ended(e.message);
       const refused = e.code === "ECONNREFUSED";
-      fail(new SseError(refused ? "connection refused" : (e.code ?? e.message), refused ? "refused" : "network"));
+      fail(new SseError(refused ? "connection refused" : (e.code ?? e.message), refused ? "refused" : "network", tcp));
+    });
+    req.on("socket", (socket) => {
+      if (!socket.connecting) tcp = true;
+      else socket.once("connect", () => (tcp = true));
     });
     req.end();
   });

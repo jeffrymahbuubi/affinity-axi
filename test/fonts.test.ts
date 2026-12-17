@@ -84,7 +84,7 @@ describe("fonts listing", () => {
     expect(r.stdout).toContain("fonts[2]{family,postscript,style}:");
     expect(r.stdout).not.toContain("Fraunces");
     const partial = await runCommand(mod(), ["--family", "Nun"]);
-    expect(partial.stdout).toContain("fonts: 0 matching family 'Nun' (5 installed)");
+    expect(partial.stdout).toContain("fonts: 0 matching family 'Nun' (5 available in Affinity)");
   });
 
   it("deduplicates repeated postscript names", async () => {
@@ -107,17 +107,28 @@ describe("fonts empty state", () => {
     stub(SAMPLE);
     const r = await runCommand(mod(), ["--grep", "zzz"]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain("fonts: 0 matching 'zzz' (5 installed)");
+    expect(r.stdout).toContain("fonts: 0 matching 'zzz' (5 available in Affinity)");
     expect(r.stdout).toContain("affinity-axi fonts --full");
     expect(r.stdout).toContain("install the font on this machine as .ttf or .otf");
     expect(r.stdout).toContain("affinity-axi fonts --grep <name>");
+    expect(r.stdout).toContain("# list every font Affinity offers");
+    expect(r.stdout).toContain("loads only after an Affinity restart");
+    expect(r.stdout).toContain("may be one Affinity hides");
+    expect(r.stdout).toContain("or use a font that affinity-axi fonts lists");
+  });
+
+  it("a match shows none of the missing-font help", async () => {
+    stub(SAMPLE);
+    const r = await runCommand(mod(), ["--grep", "nunito"]);
+    expect(r.stdout).not.toContain("on this machine as .ttf");
+    expect(r.stdout).not.toContain("Affinity restart");
   });
 
   it("handles no fonts at all", async () => {
     stub([]);
     const r = await runCommand(mod(), []);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain("fonts: 0 installed");
+    expect(r.stdout).toContain("fonts: 0 available in Affinity");
   });
 });
 

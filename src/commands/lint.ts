@@ -1,37 +1,89 @@
-// `lint <doc>`: design checks before export (contrast, safe zone, minimum
+// `lint <doc|path.af>`: design checks before export (contrast, safe zone, minimum
 // font, slot: names, off-kit colours). One document listing and one inventory
-// call, then every rule runs offline in affinity/lint.ts. Read-only.
+// call, then every rule runs offline in affinity/lint.ts. A path to a saved .af is
+// opened for the check and closed again unless it was already open. Writes no file
+// except --out; never saves.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { CommandModule } from "../cli/router.js";
 import type { Parsed } from "../cli/args.js";
 import { BRAND_FLAG, loadBrand, resolveBrandRef, type BrandKit } from "../affinity/brand.js";
 import { resolveDocRef } from "../affinity/docref.js";
-import { INSPECT } from "../affinity/inspect-script.js";
 import { fontMissingHelp } from "../affinity/font-hint.js";
-import { lintInventory, type Finding } from "../affinity/lint.js";
-import { shown } from "../affinity/paths.js";
 import type { Inventory } from "../affinity/manifest-types.js";
+import { requireUnderDesktop, requireVisible, shown, userPath } from "../affinity/paths.js";
 import { findPlatform } from "../affinity/platforms.js";
-import { LIST_DOCUMENTS } from "../affinity/scripts.js";
-import { UsageError } from "../output/errors.js";
+import { APP_INFO, LIST_DOCUMENTS } from "../affinity/scripts.js";
+import { AxiError, UsageError } from "../output/errors.js";
 import { helpBlock } from "../output/suggest.js";
-import { emitKV, emitList, print } from "../output/toon.js";
-import type { ConnectFn, DocInfo } from "../mcp/types.js";
+import { emitKV, print } from "../output/toon.js";
+import type { AffinityClient, ConnectFn, DocInfo } from "../mcp/types.js";
+import { DOC_CLOSE, runDocScript } from "./doc.js";
+import { DOC_OPEN } from "./doc-open.js";
+import { DEFAULT_MIN_FONT, hasMissingFont, inspectForLint, lintLines, lintReport, type LintReport } from "./lint-core.js";
 import { callJson } from "./run.js";
 
 const BIN = "affinity-axi";
-const TIMEOUT_MS = 120000;
-const DEFAULT_MIN_FONT = 20;
-const FIELDS = ["severity", "check", "node", "detail"];
+
+const isAfPath = (ref: string): boolean => ref.toLowerCase().endsWith(".af");
+
+function checkArtboard(inv: Inventory, artboard: string | undefined): void {
+  if (artboard !== undefined && !inv.artboards.some((a) => a.name === artboard)) {
+    const names = inv.artboards.map((a) => a.name || a.path);
+    throw new UsageError(
+      `no artboard named '${artboard}'`,
+      names.length > 0 ? `artboards in this document: ${names.join(", ")}` : "this document has no artboards; drop --artboard",
+    );
+  }
+}
+
+interface OpenedDoc {
+  uuid: string;
+  /** This command opened it (and so closes it). */
+  mine: boolean;
+  dirty: boolean;
+}
+
+/** Steps 2 to 4 of path mode: the Desktop check, the listing before, the open. */
+async function openForLint(client: AffinityClient, path: string): Promise<OpenedDoc> {
+  const app = await callJson<{ version: string; desktop: string }>(client, APP_INFO, "reading Affinity app info");
+  requireUnderDesktop(app.desktop, path, "path", "open");
+  const before = await callJson<{ current: string | null; documents: DocInfo[] }>(client, LIST_DOCUMENTS, "listing documents");
+  const known = new Set(before.documents.map((d) => d.uuid.toUpperCase()));
+  const opened = await runDocScript<{ status: string; uuid?: string; title?: string; dirty?: boolean; message?: string }>(client, DOC_OPEN(path), "opening the document");
+  if ((opened.status !== "opened" && opened.status !== "already-open") || !opened.uuid) {
+    throw new AxiError(`could not open ${shown(path)}: ${opened.message ?? "unknown failure"}`, "check Affinity for an open dialog and answer it by hand; do not re-run blindly");
+  }
+  const mine = opened.status === "opened" && !known.has(opened.uuid.toUpperCase());
+  return { uuid: opened.uuid, mine, dirty: opened.dirty === true };
+}
+
+/** Step 7: closes a document this command opened. Never throws; closed is true for closed or missing. */
+async function closeMine(client: AffinityClient, uuid: string): Promise<{ closed: boolean; reason: string; dirty: boolean }> {
+  try {
+    const r = await runDocScript<{ status: string }>(client, DOC_CLOSE(uuid), "closing the document");
+    if (r.status === "closed" || r.status === "missing") return { closed: true, reason: "", dirty: false };
+    if (r.status === "dirty") return { closed: false, reason: "Affinity reports unsaved changes after opening; nothing was saved", dirty: true };
+    return { closed: false, reason: "the document did not close; check Affinity for a dialog", dirty: false };
+  } catch (err) {
+    const first = (err instanceof Error ? err.message : String(err)).split("\n")[0] ?? "";
+    return { closed: false, reason: first, dirty: false };
+  }
+}
 
 export function make(connect: ConnectFn): CommandModule {
   return {
     spec: {
       name: "lint",
       summary: "Design checks before export: contrast, safe zone, minimum font, slot: names, off-kit colours (exit 1 on errors)",
-      args: [{ name: "doc", required: true, description: "session UUID, unique UUID prefix (8+ chars) or 'current'" }],
+      args: [
+        {
+          name: "doc",
+          required: true,
+          description: "session UUID, unique UUID prefix (8+ chars), 'current', or the path of a saved .af (opened for the check and closed again unless it was already open)",
+        },
+      ],
       flags: [
         BRAND_FLAG,
         { name: "platform", type: "string", description: "check the safe insets of this platform row (see 'platforms'); default: the row matching each artboard's size" },
@@ -45,6 +97,7 @@ export function make(connect: ConnectFn): CommandModule {
         `${BIN} lint 70E876CB`,
         `${BIN} lint 70E876CB --platform story --strict`,
         `${BIN} lint 70E876CB --brand brand.json --artboard ig-square`,
+        `${BIN} lint ~/Desktop/post.af --brand brand.json`,
       ],
     },
     async run(parsed: Parsed): Promise<number> {
@@ -68,46 +121,72 @@ export function make(connect: ConnectFn): CommandModule {
       const artboard = str("artboard");
       const out = str("out");
 
+      // Path mode: checked before any connection (same texts as doc open).
+      let path: string | undefined;
+      if (isAfPath(ref)) {
+        path = userPath(ref);
+        requireVisible(path, "path", undefined, "read");
+        if (!existsSync(path)) throw new UsageError(`no such file: ${shown(path)}`, `run '${BIN} assets' to list saved assets under this directory`);
+      }
+
       const client = await connect({ url: str("url") });
       let uuid: string;
       let inv: Inventory;
+      let rep: LintReport;
+      let doc: OpenedDoc | undefined;
+      let close: { closed: boolean; reason: string; dirty: boolean } | undefined;
       try {
-        const listing = await callJson<{ current: string | null; documents: DocInfo[] }>(client, LIST_DOCUMENTS, "listing documents");
-        uuid = resolveDocRef(ref, listing.documents, listing.current).uuid;
-        inv = await callJson<Inventory>(client, INSPECT(uuid, {}), "inspecting the document", { timeoutMs: TIMEOUT_MS });
+        if (path === undefined) {
+          const listing = await callJson<{ current: string | null; documents: DocInfo[] }>(client, LIST_DOCUMENTS, "listing documents");
+          uuid = resolveDocRef(ref, listing.documents, listing.current).uuid;
+          inv = await inspectForLint(client, uuid);
+          checkArtboard(inv, artboard);
+          rep = lintReport(inv, { platform, artboard, minFont, strict, kit });
+        } else {
+          doc = await openForLint(client, path);
+          uuid = doc.uuid;
+          try {
+            inv = await inspectForLint(client, uuid);
+            checkArtboard(inv, artboard);
+            rep = lintReport(inv, { platform, artboard, minFont, strict, kit });
+          } catch (err) {
+            if (doc.mine) {
+              const c = await closeMine(client, uuid);
+              if (!c.closed && err instanceof AxiError) {
+                err.suggestion = `${err.suggestion ?? ""}${err.suggestion ? "; " : ""}document ${uuid.slice(0, 8)} was opened for this check and is still open: ${BIN} doc close ${uuid.slice(0, 8)}`;
+              }
+            }
+            throw err;
+          }
+          if (doc.mine) close = await closeMine(client, uuid);
+        }
       } finally {
         client.close();
       }
 
-      if (artboard !== undefined && !inv.artboards.some((a) => a.name === artboard)) {
-        const names = inv.artboards.map((a) => a.name || a.path);
-        throw new UsageError(
-          `no artboard named '${artboard}'`,
-          names.length > 0 ? `artboards in this document: ${names.join(", ")}` : "this document has no artboards; drop --artboard",
-        );
-      }
-
-      const { findings, checked, skipped } = lintInventory(inv, { platform, artboard, minFont, strict, kit });
-      const errors = findings.filter((f: Finding) => f.severity === "error").length;
-      const warnings = findings.length - errors;
       const uuid8 = uuid.slice(0, 8);
+      const { findings, errors, warnings, checked, skipped } = rep;
 
       if (out !== undefined) {
         mkdirSync(dirname(out) || ".", { recursive: true });
-        const json = { schema: "affinity-axi/lint/1", doc: inv.doc.uuid, at: new Date().toISOString(), findings, counts: { errors, warnings, checked, skipped } };
+        const json = { schema: "affinity-axi/lint/1", doc: inv.doc.uuid, ...(path !== undefined ? { path: shown(path) } : {}), at: new Date().toISOString(), findings, counts: { errors, warnings, checked, skipped } };
         writeFileSync(out, JSON.stringify(json, null, 2) + "\n");
       }
 
       const head: Array<[string, unknown]> = [["doc", inv.doc.uuid]];
+      if (path !== undefined && doc) head.push(["path", shown(path)], ["opened", doc.mine]);
       if (kit) head.push(["brand", kit.name]);
       if (out !== undefined) head.push(["out", shown(out)]);
       const lines = [emitKV(head)];
-      if (findings.length === 0) lines.push(`lint: clean (${checked} nodes checked)`);
-      else lines.push(emitList("lint", findings as unknown as Array<Record<string, unknown>>, FIELDS));
-      if (skipped > 0) lines.push(`note: ${skipped} text nodes skipped (no solid fill)`);
-      lines.push(`summary: ${errors} errors, ${warnings} warnings`);
-      const lintHelps = [`${BIN} inspect ${uuid8} --named`, `${BIN} lint ${uuid8} --strict`];
-      if (findings.some((f: Finding) => f.check === "font-missing")) lintHelps.push(...fontMissingHelp((inv.missingFonts ?? []).map((m) => m.font)));
+      if (doc && !doc.mine && doc.dirty) lines.push("note: linted the open document; it has unsaved changes that the file does not have");
+      lines.push(...lintLines(rep, ""));
+      if (close) lines.push(close.closed ? "closed: true" : `closed: false (${close.reason})`);
+      let lintHelps: string[];
+      if (path !== undefined && close?.closed) lintHelps = [`${BIN} lint ${shown(path)} --strict`, `${BIN} doc open ${shown(path)}`];
+      else if (close && !close.closed) {
+        lintHelps = [close.dirty ? `document ${uuid8} stays open: close it in Affinity with Don't Save` : `${BIN} doc close ${uuid8}`];
+      } else lintHelps = [`${BIN} inspect ${uuid8} --named`, `${BIN} lint ${uuid8} --strict`];
+      if (hasMissingFont(rep)) lintHelps.push(...fontMissingHelp((inv.missingFonts ?? []).map((m) => m.font)));
       lines.push(helpBlock(lintHelps));
       print(lines.join("\n"));
       return errors > 0 ? 1 : 0;

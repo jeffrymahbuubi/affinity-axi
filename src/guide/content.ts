@@ -47,6 +47,18 @@ export interface HomeState {
   documentsNote?: string;
   /** Short document reference used in the render example. */
   helpDoc?: string;
+  /** Not connected: how far the connection got (absent means closed). */
+  stage?: "closed" | "silent" | "foreign";
+  /** Not connected, silent or foreign: the cause in a few words. */
+  why?: string;
+  /** Not connected: the fix line (absent means FIX_TEXT). */
+  fix?: string;
+}
+
+function offlineStatus(s: HomeState): string {
+  if (s.stage === "silent") return "listening but not answering";
+  if (s.stage === "foreign") return "unreachable (the port answers, but not as Affinity's MCP server)";
+  return "unreachable";
 }
 
 export const PLACEHOLDER_STATE: HomeState = {
@@ -64,10 +76,12 @@ export function uuid8(uuid: string): string {
 /** Home body below the header line; shared by the live view and the guide. */
 export function renderHomeBody(tool: string, s: HomeState): string {
   if (!s.connected) {
+    const why = s.stage === "silent" || s.stage === "foreign" ? [`why: ${s.why ?? ""}`] : [];
     return [
-      "affinity: unreachable",
+      `affinity: ${offlineStatus(s)}`,
       `url: ${s.url}`,
-      `fix: ${FIX_TEXT}`,
+      ...why,
+      `fix: ${s.fix ?? FIX_TEXT}`,
       helpBlock([tool, `${tool} setup hook`, `${tool} docs read guide --grep <regex>   # this tool's usage rules; works offline, without Affinity`]),
     ].join("\n");
   }
@@ -89,7 +103,7 @@ export function renderHomeBody(tool: string, s: HomeState): string {
 /** The brief variant for session-start hooks: at most 6 lines. */
 export function renderBrief(tool: string, s: HomeState): string {
   if (!s.connected) {
-    return ["affinity: unreachable", `fix: ${FIX_TEXT}`, `guide: ${tool} docs read guide   # works offline, without Affinity`, `help: ${tool}`].join("\n");
+    return [`affinity: ${offlineStatus(s)}`, `fix: ${s.fix ?? FIX_TEXT}`, `guide: ${tool} docs read guide   # works offline, without Affinity`, `help: ${tool}`].join("\n");
   }
   const lines = ["affinity: connected"];
   if (s.version) lines.push(`version: ${s.version}`);
@@ -114,7 +128,7 @@ export function homeBody(tool: string): string {
 }
 
 const COMMANDS: Array<{ command: string; summary: string }> = [
-  { command: "run <file.js>", summary: "Run a script from disk; prints status and truncated console output (--with-helpers adds axi* SDK helpers; --allow-generative opts in to generative AI for that run; --brand <kit> injects a brand kit as AXI_BRAND; --save <path.af>, --export <preset> --out <file>, --width or --close finish the document in the same call; --force overwrites a foreign .af)" },
+  { command: "run <file.js>", summary: "Run a script from disk; prints status and truncated console output (--with-helpers adds axi* SDK helpers; --allow-generative opts in to generative AI for that run; --brand <kit> injects a brand kit as AXI_BRAND; --save <path.af>, --export <preset> --out <file>, --width or --close finish the document in the same call; --lint lints it after --save and before --export, and lint errors skip the export; --force overwrites a foreign .af)" },
   { command: "helpers", summary: "List the axi* script helpers that run --with-helpers appends (offline)" },
   { command: "doc new", summary: "Create a document (--width, --height, --units px|mm|pt, --dpi)" },
   { command: "doc save <doc> <path.af>", summary: "Save a document under Desktop; leaves it clean. Never overwrites a .af that was hand-edited or that affinity-axi did not save (--force)" },
@@ -122,15 +136,15 @@ const COMMANDS: Array<{ command: string; summary: string }> = [
   { command: "doc info <path.af>", summary: "Offline asset summary from its manifest: made by, history, exports, staleness" },
   { command: "doc note <path.af> <text>", summary: "Add a note to an asset's manifest (offline)" },
   { command: "inspect <doc>", summary: "Layer tree: path, type, name, box, text, font, fill (--named, --artboard, --depth, --out)" },
-  { command: "lint <doc>", summary: "Design checks before export: contrast, safe zone, minimum font, slot: names, off-kit colours with --brand (exit 1 on errors)" },
+  { command: "lint <doc|path.af>", summary: "Design checks before export: contrast, safe zone, minimum font, slot: names, off-kit colours with --brand (exit 1 on errors); a saved .af is opened for the check and closed again unless it was already open" },
   { command: "examples [id]", summary: "Every feature's example: commands, sample output and images (offline; --run regenerates one live)" },
   { command: "assets", summary: "Find saved assets (manifests) under a folder, newest first (offline)" },
   { command: "doc close <doc>", summary: "Close a document that has no unsaved changes (doc save it first); --mine closes every clean document affinity-axi created from this folder" },
-  { command: "fonts", summary: "List installed fonts with exact postscript names (--grep, --family)" },
+  { command: "fonts", summary: "List the fonts available in Affinity with exact postscript names (--grep, --family)" },
   { command: "batch <template.js>", summary: "Run a template once per --data record (JSON/CSV) over one connection; save/close each doc (--save-dir; existing foreign .af files need --force); --export <preset> writes <out-dir>/<key>.<ext> (--width); more than 10 records need --save-dir or --keep-open; --on-exists error|skip|overwrite; --out-dir rasters the template wrote are stripped of Affinity's XMP (credit from the kit); --timing adds per-step ms to each row and a timing list" },
   { command: "brand list", summary: "List brand kits: ./brand.json and ./brands/*.brand.json (offline)" },
   { command: "brand show [kit]", summary: "Print a kit's colours, fonts, type styles, contrast pairs and credit (offline)" },
-  { command: "brand check [kit]", summary: "Check a kit against Affinity: fonts installed, logo readable under Desktop, contrast pairs" },
+  { command: "brand check [kit]", summary: "Check a kit against Affinity: fonts available in Affinity, logo readable under Desktop, contrast pairs" },
   { command: "brand init <name>", summary: "Write a starter kit ./brands/<name>.brand.json (--dir, --from)" },
   { command: "webassets <doc>", summary: "Website launch files from named artboards (mark, og, x-card): favicons, icon.svg (--svg-name favicon.svg renames it), favicon.ico, OG/X cards, @1x/@2x PNG+WebP, head.html, with alt text in webassets.json and head.html (--out-dir, --responsive, --href, --theme, --svg-name, --svg-clean, --apple, --no-favicons, --no-alt); images are stripped of Affinity's XMP" },
   { command: "templates list", summary: "Ready-made slot templates: name, size, slots (offline)" },
@@ -235,7 +249,9 @@ export function renderGuide(): string {
     "- `library save` applies the same refusal and the same `--allow-generative` opt-in; it runs nothing and logs nothing.",
     "- Export preset names are localized per install; run `presets` instead of guessing.",
     "- Pick fonts by exact postscript name from `fonts --grep <name>`; family and weight names are unreliable for variable fonts.",
-    "- A font that is not installed: install the .ttf or .otf (web .woff and .woff2 files cannot be installed) and check `fonts --grep <name>`; if that is not possible, outline the text where the font is installed (`axiOutline`) and reuse the curves. `run`, `fonts`, `brand check` and `lint` print this hint.",
+    "- Connection states: `affinity: unreachable` with the Enable MCP server fix means nothing accepts connections at the URL. `affinity: listening but not answering` means the port is open and the MCP handshake failed; `why:` names the step. A likely cause is no internet connection (Affinity refuses MCP requests while offline); a busy Affinity (a long script, an open dialog) looks the same. Do not change the MCP setting in that state. Every command prints the same distinction as `error:` and `suggestion:`.",
+    "- A font that is not available in Affinity: install the .ttf or .otf (web .woff and .woff2 files cannot be installed), restart Affinity (a font installed while it runs loads only after a restart) and check `fonts --grep <name>`. A font the operating system lists but `fonts` does not may be one Affinity hides: pick a listed font. If that is not possible, outline the text where the font works (`axiOutline`) and reuse the curves. `run`, `fonts`, `brand check` and `lint` print this hint.",
+    "- Vertical centring: `axiFitText` and `axiParagraph` take `valign: 't'|'m'|'b'`; the frame is moved so the visible text sits at the top, middle or bottom of the box. It is centred on the ink, so a line without ascenders or descenders sits slightly differently from one with them, and a later text change (`fill`) re-flows from the frame top. `axiMeasure(doc, {ink: true})` returns the visible box of the selected node; without it a text frame reports its frame.",
     "- Prefer `run --with-helpers` and the `axi*` helpers (`helpers` lists them) over hand-written SDK plumbing for text, shapes and colours.",
     "- QR codes are native (`axiQR`); never embed a QR image from elsewhere. Keep dark modules on a light ground (4:1 or better); a warning is logged when they are close. Wi-Fi codes take `encryption: 'wpa'|'wep'|'none'`. Codes survive `--max-kb` steps (a 220 px code decodes at 4 KB, 180x150).",
     "- Logos and favicons: outline text before SVG export (`axiOutline`) and build marks with `axiBool`; export with `SVG (for export)`. In `axiBool` subtract, the lowest shape in the stack is kept and the ones above it are cut out, whatever the ref order. For icon sets export each artboard with `--all-artboards --svg-clean --svg-no-background --svg-current-color`; the cleaner never changes the render unless one of the last two flags is given, and it lists what it left alone (gradients, clips, text, nested transforms).",
@@ -257,15 +273,15 @@ export function renderGuide(): string {
     "- Backgrounds: `axiPattern` repeats a motif over a clipped grid (keep it under the content); `axiPatternSeam` on the returned frame reports the wrap seam (0 means seamless).",
     "- Start from a template: `templates new ig-post --out post.af --brand <kit>`, then `fill post.af --data …`; templates take every colour and font from the kit.",
     "- Print: create the document with `axiPrintDoc({w, h, unit: 'mm', bleed: 3, cmyk: true})` (the bleed is in the document's units) and draw backgrounds out to the bleed. The PDF/X presets export the trim area only; use `print --preset \"PDF (press ready)\"` to keep the bleed. Crop marks are for proofs (`axiPrintSheet`).",
-    "- Run `lint <doc> --platform <key> --brand <kit>` before `export`; fix errors, read warnings. Contrast is checked against the solid fill below the text, so text over photos (image or pixel layers) and gradients is skipped. Text off its artboard (or off the page) is an error (`off-board`). `--min-font` is in px at 72 dpi and scales with the document dpi (`below the 83 px minimum at 300 dpi`). A font the document uses that is not installed is a `font-missing` warning (`inspect` prints it too): Affinity substitutes it silently in renders and exports, so run `lint` after `doc open` of a file made on another machine. Every command that runs a script needs internet: Affinity refuses scripts until the session has read the preamble, and that read fails offline.",
+    "- Run `lint <doc> --platform <key> --brand <kit>` before `export`; fix errors, read warnings. Contrast is checked against the solid fill below the text, so text over photos (image or pixel layers) and gradients is skipped. Text off its artboard (or off the page) is an error (`off-board`). `--min-font` is in px at 72 dpi and scales with the document dpi (`below the 83 px minimum at 300 dpi`). A font the document uses that is not available in Affinity is a `font-missing` warning (`inspect` prints it too): Affinity substitutes it silently in renders and exports, so run `lint` on a file made on another machine. `lint` also takes the path of a saved `.af`: it opens the file, lints it and closes it again unless it was already open. Every command that runs a script needs internet: Affinity refuses scripts until the session has read the preamble, and that read fails offline.",
     "- Ad platforms cap file size (Google Display 150 KB): `export <doc> \"JPEG (High quality)\" <path> --artboard <name> --max-kb 150` steps the preset, then the size down to `--min-scale` (default 0.5), and exits 1 when nothing fits. Every export prints an `alt:` stub from the document's text; edit it before publishing.",
     "- In a loop add `--brief` (or `--quiet`) to `export`, `doc save` and `doc close`: one line per written file (`export: bytes=… size=… sha256=… path=…`; the sha256 is its first 16 hex characters) and no help block. `provenance:` and `metadata:` lines still print and errors are unchanged.",
     "- Print and CMYK: place photos and run ML helpers while the document is RGB, then convert (`doc.format = CMYKA8` or `print --cmyk`, which converts at the end); in a CMYK document `axiImage` and the ML helpers refuse with a message. Brand-kit sizes are px at any dpi: in a 300 dpi print document multiply by dpi/72 (`h1` 64 px is about 15 pt there) or size text in mm with `axiMm`. Keep web documents RGB: a JPEG exported from a CMYK document is a CMYK JPEG, which web and social platforms handle badly (`export` says so); export PNG or from an RGB copy.",
     "- Multi-page documents: Affinity names a whole-document or `--spread N` export per page (`<name>_<page>.png`); `export` renames a single page file to the path you gave and otherwise lists and cleans every page file. Artboards cannot be added to a multi-page document.",
     "- Tables: `axiTable(rows, opts)` builds a native table with equal columns and an optional styled header row; `padding` (default 12 px, `0` for the old tight look) indents every cell line and steps down by 2 px when the content would widen the table past its width. A table taller than `h` overflows its box and Affinity squeezes the rows until lines overlap; `axiTable` logs the height it needed: give more height, fewer rows or a smaller size.",
     "- Reuse one working document per project: create it once, then edit it by UUID on later runs. Do not create a new document on every run. While iterating on a drawing script, either pass the uuid back in (`--args '{\"doc\":\"<uuid>\"}'`) or end every run with `--save <same path>.af --close`: the same file is overwritten while its manifest is fresh, and no unsaved document is left open.",
-    "- One call per picture: `run draw.js --with-helpers --save ~/Desktop/x.af --export PNG --out ~/Desktop/x.png --close` runs the script, saves the document it made (the uuid it logs, else the one document it opened), exports it and closes it. A picture set is one `batch draw.js --data pictures.json --key slug --with-helpers --export PNG --out-dir ~/Desktop/out --save-dir ~/Desktop/out/af`: one connection, one row per record; add `--on-exists skip` to resume a set or `--on-exists overwrite` to redo it. Create the document in the script with `axiDoc(w, h)`. A failed script is never saved or exported: the documents it created stay open, `leftOpen:` lists them and the help lines name them (`doc save <doc> <path.af>` then `doc close <doc>`, or close it in Affinity with Don't Save). After a call that timed out or lost the connection the CLI reconnects once (for up to 20 s), lists the documents that are new and records the unsaved ones (`recovery: …`); it closes nothing. A `batch` without `--save-dir` leaves every record's document open (`stillOpen: <n>`), so more than 10 records need `--save-dir` or `--keep-open`. `--export` here is the whole document in one file; use `export` for artboards, `--max-kb`, alt text and AI-labelled documents.",
-    "- Never close an unsaved document from a script: the SDK has no discard option, so the save prompt blocks Affinity and can hang it. `run` and `batch` refuse a document `close()`, any `closeAsync()` and `/dialog.js` unless you pass `--allow-blocking`; comments, strings and a `CurveBuilder` close (`const b = new CurveBuilder()...; b.close()`) are ignored. To keep a document: `doc save <doc> <path.af>` then `doc close <doc>`. There is no way to drop an unsaved document from the CLI: save it, or close it in Affinity with Don't Save. `doc close --mine` closes every document affinity-axi created from the current folder that has no unsaved changes, lists the unsaved ones and never touches the user's own.",
+    "- One call per picture: `run draw.js --with-helpers --save ~/Desktop/x.af --export PNG --out ~/Desktop/x.png --close` runs the script, saves the document it made (the uuid it logs, else the one document it opened), exports it and closes it. A picture set is one `batch draw.js --data pictures.json --key slug --with-helpers --export PNG --out-dir ~/Desktop/out --save-dir ~/Desktop/out/af`: one connection, one row per record; add `--on-exists skip` to resume a set or `--on-exists overwrite` to redo it. Add `--lint` to lint between the save and the export: `run draw.js --save x.af --lint --export PNG --out x.png --close`; lint errors skip the export, the document is still saved and closed, and the exit code is 1. Warnings do not block. For `--strict`, `--platform` or `--min-font` run `lint <path.af>` afterwards. Create the document in the script with `axiDoc(w, h)`. A failed script is never saved or exported: the documents it created stay open, `leftOpen:` lists them and the help lines name them (`doc save <doc> <path.af>` then `doc close <doc>`, or close it in Affinity with Don't Save). After a call that timed out or lost the connection the CLI reconnects once (for up to 20 s), lists the documents that are new and records the unsaved ones (`recovery: …`); it closes nothing. A `batch` without `--save-dir` leaves every record's document open (`stillOpen: <n>`), so more than 10 records need `--save-dir` or `--keep-open`. `--export` here is the whole document in one file; use `export` for artboards, `--max-kb`, alt text and AI-labelled documents.",
+    "- Never close an unsaved document from a script: the SDK has no discard option, so the save prompt blocks Affinity and can hang it. `run` and `batch` refuse a document `close()`, any `closeAsync()` and `/dialog.js` unless you pass `--allow-blocking`; comments, strings and a `CurveBuilder` close (`const b = new CurveBuilder()...; b.close()`) and a `File` from `/fs.js` (`const { File } = require('/fs.js'); const f = File.create(path, 'rb'); ... f.close()`) are ignored. To keep a document: `doc save <doc> <path.af>` then `doc close <doc>`. There is no way to drop an unsaved document from the CLI: save it, or close it in Affinity with Don't Save. `doc close --mine` closes every document affinity-axi created from the current folder that has no unsaved changes, lists the unsaved ones and never touches the user's own.",
     "- A .af on disk is overwritten only when affinity-axi saved it and its manifest is fresh. A hand-edited file (stale manifest) or a file affinity-axi never saved (no manifest) is refused by `doc save`, `batch --save-dir`, `fill --out-dir` and `templates new --out`; pass `--force` to replace it, or `doc open` it to work on it. Saving a document back to its own path needs no flag.",
     "- If `run` times out, the CLI asks Affinity to cancel, but Affinity finishes the script anyway (verified live): it may still create or change documents after the timeout, or be waiting on a dialog. Check the home view and the app before retrying, and do not re-run the same script. The CLI then reconnects once and lists the documents the run left open; if Affinity does not answer in time, open the home view once it does, and save each document or close it in Affinity with Don't Save. A run is logged against the documents it prints or names in `--args` (the current document only as a fallback).",
     "",

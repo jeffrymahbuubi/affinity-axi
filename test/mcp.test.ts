@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
 import { FIXTURE_UUID, PREAMBLE_TEXT, PROTOCOL_VERSION } from "./fake-mcp/fixtures.js";
-import { connect, CONNECT_SUGGESTION, DEFAULT_URL, resolveUrl } from "../src/mcp/connect.js";
+import { connect, CONNECT_SUGGESTION, DEFAULT_URL, SILENT_SUGGESTION, resolveUrl } from "../src/mcp/connect.js";
 import { RpcSession } from "../src/mcp/client.js";
 import { FrameParser, normalizeBase } from "../src/mcp/sse.js";
 import { ConnectError, McpError, type AffinityClient } from "../src/mcp/types.js";
@@ -250,7 +250,8 @@ describe("connect() failures", () => {
     });
     const err = (await connect({ url }).catch((e: unknown) => e)) as ConnectError;
     expect(err).toBeInstanceOf(ConnectError);
-    expect(err.suggestion).toBe(CONNECT_SUGGESTION);
+    expect(err.stage).toBe("silent");
+    expect(err.suggestion).toBe(SILENT_SUGGESTION);
   });
 
   it("maps a handshake that never gets a reply to ConnectError", async () => {

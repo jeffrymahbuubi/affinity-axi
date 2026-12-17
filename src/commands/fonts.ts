@@ -42,7 +42,7 @@ export const LIST_FONTS = [
 
 const SPEC: CommandSpec = {
   name: "fonts",
-  summary: "List installed fonts with exact postscript names (the reliable key for variable fonts)",
+  summary: "List the fonts available in Affinity with exact postscript names (the reliable key for variable fonts)",
   flags: [
     { name: "grep", type: "string", description: "case-insensitive regex matched against family or postscript name" },
     { name: "family", type: "string", description: "exact family name (case-insensitive)" },
@@ -131,10 +131,10 @@ export function make(connect: ConnectFn): CommandModule {
       if (matches.length === 0) {
         const lines =
           grep === undefined && family === undefined
-            ? [`fonts: 0 installed`]
+            ? [`fonts: 0 available in Affinity`]
             : [
-                `fonts: 0 matching ${describeFilter(grep, family)} (${all.length} installed)`,
-                helpBlock([`${BIN} fonts${url ? ` --url ${shellQuote(url)}` : ""} --full   # list every installed font`, ...fontMissingHelp([])]),
+                `fonts: 0 matching ${describeFilter(grep, family)} (${all.length} available in Affinity)`,
+                helpBlock([`${BIN} fonts${url ? ` --url ${shellQuote(url)}` : ""} --full   # list every font Affinity offers`, ...fontMissingHelp([])]),
               ];
         print(lines.join("\n"));
         return 0;

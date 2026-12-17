@@ -31,7 +31,7 @@ function row(n: InventoryNode): Record<string, unknown> {
 function missingFontLines(inv: Inventory): string[] {
   return (inv.missingFonts ?? []).map((m) => {
     const n = m.nodes.length;
-    return `warning: font ${m.font} is not installed; Affinity substitutes it (${n} node${n === 1 ? "" : "s"}: ${m.nodes.join(", ")})`;
+    return `warning: font ${m.font} is not available in Affinity, which substitutes it (${n} node${n === 1 ? "" : "s"}: ${m.nodes.join(", ")})`;
   });
 }
 

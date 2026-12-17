@@ -2,7 +2,7 @@
   "id": "fonts",
   "feature": "fonts",
   "title": "Find a font by exact name",
-  "summary": "List installed fonts with the exact postscript names scripts need",
+  "summary": "List the fonts available in Affinity with the exact postscript names scripts need",
   "commands": [
     "$BIN fonts --grep \"^Arial-BoldMT$\""
   ],

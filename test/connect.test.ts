@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
-import { connect, CONNECT_SUGGESTION, DEFAULT_URL, PREAMBLE_RETRY_MS, resolveUrl, version } from "../src/mcp/connect.js";
+import { connect, CONNECT_SUGGESTION, SILENT_SUGGESTION, DEFAULT_URL, PREAMBLE_RETRY_MS, resolveUrl, version } from "../src/mcp/connect.js";
 import { RpcSession, TransportError } from "../src/mcp/client.js";
 import { ConnectError, McpError, type AffinityClient } from "../src/mcp/types.js";
 
@@ -87,7 +87,7 @@ describe("clientInfo version", () => {
 });
 
 describe("connect() failure paths", () => {
-  it("rejects with McpError when Affinity refuses to serve the preamble, and closes the session", async () => {
+  it("rejects with a silent ConnectError when Affinity refuses to serve the preamble, and closes the session", async () => {
     server = await startFakeServer();
     const real = RpcSession.prototype.request;
     const closed = vi.spyOn(RpcSession.prototype, "close");
@@ -100,9 +100,9 @@ describe("connect() failure paths", () => {
       return real.call(this, method, params, timeoutMs);
     });
     const err = await connect({ url: server.url }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(McpError);
-    expect(err).not.toBeInstanceOf(ConnectError);
-    expect((err as McpError).message).toBe("Affinity refused to serve the SDK preamble");
+    expect(err).toBeInstanceOf(ConnectError);
+    expect((err as ConnectError).stage).toBe("silent");
+    expect((err as ConnectError).why).toBe("the SDK preamble was refused: no");
     expect(closed).toHaveBeenCalled();
     expect(calls).toBe(2);
   });
@@ -139,23 +139,27 @@ describe("connect() failure paths", () => {
     });
     const err = (await connect({ url: server.url }).catch((e: unknown) => e)) as ConnectError;
     expect(err).toBeInstanceOf(ConnectError);
-    expect(err.message).toBe(`cannot reach Affinity MCP server at ${server.url} (tools/call timed out after 5 ms)`);
+    expect(err.message).toBe(`Affinity is listening at ${server.url} but not answering (tools/call timed out after 5 ms)`);
     expect(calls).toBe(2);
   });
 
-  it("maps a transport failure during the handshake to ConnectError with the settings suggestion", async () => {
+  it("maps a transport failure during the handshake to ConnectError with the silent suggestion", async () => {
     server = await startFakeServer();
     vi.spyOn(RpcSession.prototype, "request").mockRejectedValue(new TransportError("initialize timed out after 5 ms"));
     const err = (await connect({ url: server.url }).catch((e: unknown) => e)) as ConnectError;
     expect(err).toBeInstanceOf(ConnectError);
-    expect(err.message).toBe(`cannot reach Affinity MCP server at ${server.url} (initialize timed out after 5 ms)`);
-    expect(err.suggestion).toBe(CONNECT_SUGGESTION);
+    expect(err.message).toBe(`Affinity is listening at ${server.url} but not answering (initialize timed out after 5 ms)`);
+    expect(err.suggestion).toBe(SILENT_SUGGESTION);
   });
 
-  it("passes a non-transport error from the handshake through untouched", async () => {
+  it("maps an McpError from the handshake to a silent ConnectError, and passes a plain Error through", async () => {
     server = await startFakeServer();
-    const boom = new McpError("server said no");
-    vi.spyOn(RpcSession.prototype, "request").mockRejectedValue(boom);
+    const spy = vi.spyOn(RpcSession.prototype, "request").mockRejectedValue(new McpError("server said no"));
+    const err = (await connect({ url: server.url }).catch((e: unknown) => e)) as ConnectError;
+    expect(err).toBeInstanceOf(ConnectError);
+    expect(err.stage).toBe("silent");
+    const boom = new Error("plain");
+    spy.mockRejectedValue(boom);
     await expect(connect({ url: server.url })).rejects.toBe(boom);
   });
 

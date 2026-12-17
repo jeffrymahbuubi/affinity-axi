@@ -240,7 +240,7 @@ function makeCheck(connect: ConnectFn): CommandModule {
         }
         const stem = ps.split("-")[0]!.toLowerCase();
         const near = installed.filter((n) => n.toLowerCase().startsWith(stem)).slice(0, 5);
-        checks.push({ check: `font ${role}`, status: "fail", note: `${ps} is not installed${near.length ? `; similar: ${near.join(" ")}` : `; find it with: ${BIN} fonts --grep ${stem}`}` });
+        checks.push({ check: `font ${role}`, status: "fail", note: `${ps} is not available in Affinity${near.length ? `; similar: ${near.join(" ")}` : `; find it with: ${BIN} fonts --grep ${stem}`}` });
       }
       for (const [key, p] of Object.entries(kit.logo ?? {})) {
         const problem = logoProblem(p);
@@ -257,7 +257,7 @@ function makeCheck(connect: ConnectFn): CommandModule {
 
       const count = (s: Check["status"]): number => checks.filter((c) => c.status === s).length;
       const fails = count("fail");
-      const failedFonts = checks.filter((c) => c.check.startsWith("font ") && c.status === "fail").map((c) => c.note.split(" is not installed")[0]!);
+      const failedFonts = checks.filter((c) => c.check.startsWith("font ") && c.status === "fail").map((c) => c.note.split(" is not available in Affinity")[0]!);
       const helps = fails > 0 ? [`${BIN} fonts --grep <name>   # exact postscript names`, `edit ${ref.path}, then ${BIN} brand check ${ref.path}`, ...(failedFonts.length > 0 ? fontMissingHelp(failedFonts) : [])] : [`${BIN} run <script.js> --with-helpers --brand ${ref.path}`];
       print(
         [

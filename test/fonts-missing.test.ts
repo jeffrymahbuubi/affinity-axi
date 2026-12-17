@@ -106,7 +106,7 @@ describe("lintInventory font-missing", () => {
     const f = lintInventory(inv(MISSING), OPTS).findings.filter((x) => x.check === "font-missing");
     expect(f).toHaveLength(2);
     expect(f[0]).toMatchObject({ severity: "warning", path: "0/0/0" });
-    expect(f[0]!.detail).toContain("Fraunces-SemiBold not installed; Affinity substitutes it in renders and exports (2 text nodes)");
+    expect(f[0]!.detail).toContain("Fraunces-SemiBold is not available in Affinity, which substitutes it in renders and exports (2 text nodes)");
     expect(f[1]).toMatchObject({ severity: "warning", path: "0/0/3" });
     expect(f[1]!.detail).toContain("(1 text node)");
   });
@@ -142,8 +142,8 @@ describe("commands", () => {
     stub(inv(MISSING));
     const r = await runCommand(makeInspect(fakeConnect()), ["current"]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain("warning: font Fraunces-SemiBold is not installed; Affinity substitutes it (2 nodes: 0/0/0, 0/0/1)");
-    expect(r.stdout).toContain("warning: font Lora-Regular is not installed; Affinity substitutes it (1 node: 0/0/3)");
+    expect(r.stdout).toContain("warning: font Fraunces-SemiBold is not available in Affinity, which substitutes it (2 nodes: 0/0/0, 0/0/1)");
+    expect(r.stdout).toContain("warning: font Lora-Regular is not available in Affinity, which substitutes it (1 node: 0/0/3)");
     expect(r.stdout.indexOf("warning: font")).toBeGreaterThan(r.stdout.indexOf("nodes["));
     expect(r.stdout.indexOf("warning: font")).toBeLessThan(r.stdout.indexOf("note:"));
   });
@@ -165,7 +165,7 @@ describe("commands", () => {
     expect(s.stdout).toContain("2 errors, 0 warnings");
     expect(r.stdout).toContain("install Fraunces-SemiBold, Lora-Regular on this machine as .ttf or .otf");
     expect(r.stdout).toContain("affinity-axi fonts --grep fraunces");
-    expect(r.stdout).toContain("if it cannot be installed: outline the text");
+    expect(r.stdout).toContain("if it cannot be made available: outline the text");
   });
 
   it("lint without the field has no font-missing", async () => {

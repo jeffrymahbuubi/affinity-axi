@@ -181,7 +181,7 @@ export const CORE_EXAMPLES: readonly Example[] = [
     id: "fonts",
     feature: "fonts",
     title: "Find a font by exact name",
-    summary: "List installed fonts with the exact postscript names scripts need",
+    summary: "List the fonts available in Affinity with the exact postscript names scripts need",
     commands: [`$BIN fonts --grep "^Arial-BoldMT$"`],
     output: ["fonts[1]{family,postscript,style}:", "  Arial,Arial-BoldMT,Bold"],
     images: [],

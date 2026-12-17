@@ -21,8 +21,8 @@ export const CORE_INDEX: readonly HelperInfo[] = [
   { name: "axiTransparent", signature: "axiTransparent(doc, on?)", summary: "make an open document's background transparent (on defaults to true; false restores it); returns the document" },
   { name: "axiFont", signature: "axiFont(postscript)", summary: "find a font by postscriptName (cached); throws with near matches" },
   { name: "axiText", signature: "axiText(doc, {x,y,text,font,size,colour,spacing,align,maxW,name})", summary: "one text line, y is the baseline; align l|c|r anchors x and (c, r) also sets the paragraph alignment so the line re-flows about x when its text changes; c and r text is anchored at x natively (no shift, so the glyph bearing may leave the ink edge about 2 px inside x), only l text is moved so its ink starts at x; name sets the node's userDescription; returns the node" },
-  { name: "axiParagraph", signature: "axiParagraph(doc, {x,y,w,h,text,font,size,colour,lead,spacing,align,name})", summary: "wrapped text in a frame (top-left x,y); lead is relative leading, default 1.5; align l|c|r|j; name sets the node's userDescription" },
-  { name: "axiMeasure", signature: "axiMeasure(doc)", summary: "{x,y,w,h} in document px of the node just added or moved (selection.nodes.first)" },
+  { name: "axiParagraph", signature: "axiParagraph(doc, {x,y,w,h,text,font,size,colour,lead,spacing,align,valign,name})", summary: "wrapped text in a frame (top-left x,y); lead is relative leading, default 1.5; align l|c|r|j; valign t|m|b (default t) moves the frame so the visible text (ink box) sits at the top, middle or bottom of the box, and a later text change re-flows from the frame top; name sets the node's userDescription" },
+  { name: "axiMeasure", signature: "axiMeasure(doc, {ink}?)", summary: "{x,y,w,h} in document px of the node just added or moved (selection.nodes.first); {ink:true} gives the ink box = visible extent, not clipped by an artboard, clipped to the frame when the text overflows" },
   { name: "axiMove", signature: "axiMove(doc, dx, dy)", summary: "translate the current selection by dx, dy px" },
   { name: "axiRect", signature: "axiRect(doc, {x,y,w,h,fill,fillAlpha,radius,stroke,strokeWidth,frame,name})", summary: "rectangle; fillAlpha 0-1 (default 1); name sets the node's userDescription; radius in px rounds all four corners; frame:true makes it a picture frame that clips its children; returns the node" },
   { name: "axiEllipse", signature: "axiEllipse(doc, {x,y,w,h,fill,fillAlpha,stroke,strokeWidth,name})", summary: "ellipse in the box x,y,w,h; fillAlpha 0-1 (default 1); name sets the node's userDescription; returns the node" },
@@ -115,8 +115,10 @@ function axiStyled(doc, o, frame) {
 // Box {x,y,w,h} of the node just added: after addNode it is selection.nodes.first.
 // baseBox is in the node's own space and ignores moves, so run its corners
 // through the node transform to get document coordinates.
-function axiMeasure(doc) {
+function axiMeasure(doc, o) {
+  if (o && o.ink !== undefined && typeof o.ink !== 'boolean') { throw new Error('axiMeasure: ink must be true or false'); }
   const n = doc.selection.nodes.first;
+  if (o && o.ink === true) { return axiInkBox(n); }
   const b = n.baseBoxInterface.baseBox;
   const t = n.transform;
   const xs = [];
@@ -198,6 +200,7 @@ function axiText(doc, o) {
 // Wrapped text in a frame with top-left x,y and size w,h. lead is relative
 // leading (1.5 = 150% of the text height). align: 'l' (default), 'c', 'r' or 'j'.
 function axiParagraph(doc, o) {
+  if (o.valign !== undefined && o.valign !== 't' && o.valign !== 'm' && o.valign !== 'b') { throw new Error('axiParagraph: valign must be t, m or b'); }
   axiSurface(doc);
   const { FrameTextNodeDefinition } = require('/nodes.js');
   const { StoryDelta } = require('/storydelta.js');
@@ -210,7 +213,9 @@ function axiParagraph(doc, o) {
   sb.applyParagraphDelta(StoryDelta.createParagraphDouble(ParagraphAttDoubleType.RelativeLeading, o.lead || 1.5));
   sb.addText(o.text);
   doc.addNode(FrameTextNodeDefinition.createFromStoryBuilder({ x: o.x, y: o.y, width: o.w, height: o.h }, sb));
-  return axiName(doc.selection.nodes.first, o.name);
+  const node = axiName(doc.selection.nodes.first, o.name);
+  if (o.valign === 'm' || o.valign === 'b') { axiValign(doc, node, { x: o.x, y: o.y, w: o.w, h: o.h }, o.valign); }
+  return node;
 }
 
 // Stroke arguments for ShapeNodeDefinition.create: a LineStyleDescriptor, not a LineStyle.

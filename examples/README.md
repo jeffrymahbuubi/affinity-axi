@@ -261,7 +261,7 @@ command: affinity-axi --brief
 
 ## Find a font by exact name
 
-`fonts`: List installed fonts with the exact postscript names scripts need
+`fonts`: List the fonts available in Affinity with the exact postscript names scripts need
 
 ```
 affinity-axi fonts --grep "^Arial-BoldMT$"
@@ -558,7 +558,7 @@ colours[4]{key,hex}:
 
 ## Check a brand kit
 
-`brand-check`: Check that the kit's fonts are installed, its logo is readable and its colour pairs have enough contrast
+`brand-check`: Check that the kit's fonts are available in Affinity, its logo is readable and its colour pairs have enough contrast
 
 ```
 affinity-axi brand check examples/_brand/brand.json

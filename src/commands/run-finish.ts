@@ -15,6 +15,7 @@ import { APP_INFO } from "../affinity/scripts.js";
 import { AxiError, UsageError } from "../output/errors.js";
 import { stagedPairs } from "../affinity/stage.js";
 import { emitKV } from "../output/toon.js";
+import { fontMissingHelp } from "../affinity/font-hint.js";
 import { TransportError } from "../mcp/client.js";
 import type { AffinityClient } from "../mcp/types.js";
 import { DOC_CLOSE, DOC_SAVE, fetchInventory, runDocScript } from "./doc.js";
@@ -23,6 +24,7 @@ import { checkExportTarget, exportTo, reportedUuid, requirePreset } from "./fini
 import { callJson, type DocListing } from "./run.js";
 import { runDocHelp } from "./run-parts.js";
 import { FatalRecord } from "./fill-parts.js";
+import { DEFAULT_MIN_FONT, hasMissingFont, inspectForLint, lintLines, lintReport } from "./lint-core.js";
 
 const BIN = "affinity-axi";
 const id8 = (uuid: string): string => uuid.slice(0, 8).toUpperCase();
@@ -30,6 +32,7 @@ const id8 = (uuid: string): string => uuid.slice(0, 8).toUpperCase();
 export const FINISH_FLAGS: FlagSpec[] = [
   { name: "save", type: "string", description: "after an ok run, save the document the script made as this .af (under the Desktop); writes the manifest like doc save" },
   FORCE_FLAG,
+  { name: "lint", type: "boolean", description: "after an ok run, lint the document (after --save, before --export); lint errors skip the export and exit 1" },
   { name: "export", type: "string", description: "after an ok run, export the whole document with this preset to --out (see: affinity-axi presets); Affinity's metadata is stripped" },
   { name: "out", type: "string", description: "file for --export, under the Desktop (a dot-folder works: it goes through a Desktop temp file); its extension must match the preset" },
   { name: "width", type: "string", description: "with --export: output width in px (height follows)" },
@@ -51,6 +54,7 @@ export interface FinishFlags {
   out?: string;
   width?: number;
   close: boolean;
+  lint: boolean;
 }
 
 /** The finish flags, validated offline; undefined when none is given. */
@@ -62,7 +66,8 @@ export function parseFinish(parsed: Parsed, generative: boolean): FinishFlags | 
   const rawWidth = str("width");
   const force = parsed.flags["force"] === true;
   const close = parsed.flags["close"] === true;
-  if (rawSave === undefined && preset === undefined && rawOut === undefined && rawWidth === undefined && !close) {
+  const lint = parsed.flags["lint"] === true;
+  if (rawSave === undefined && preset === undefined && rawOut === undefined && rawWidth === undefined && !close && !lint) {
     if (force) throw new UsageError("--force needs --save <path>.af", "--force replaces an existing .af");
     return undefined;
   }
@@ -95,6 +100,7 @@ export function parseFinish(parsed: Parsed, generative: boolean): FinishFlags | 
     ...(out !== undefined ? { out } : {}),
     ...(width !== undefined ? { width } : {}),
     close,
+    lint,
   };
 }
 
@@ -149,8 +155,24 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
   const lines: string[] = [];
   const helps: string[] = [];
   const gone: string[] = [];
-  let step = f.save !== undefined ? "save" : f.preset !== undefined ? "export" : f.close ? "close" : "save";
+  let step = f.save !== undefined ? "save" : f.lint ? "lint" : f.preset !== undefined ? "export" : f.close ? "close" : "save";
   let saved = false;
+  let afterSave: Inventory | null = null;
+  let lintErrors = 0;
+  let lintFonts: string[] | null = null;
+  const lintHelps = (): string[] => {
+    const closed = uuid !== undefined && gone.includes(uuid);
+    const base =
+      closed && f.save !== undefined
+        ? [`${BIN} lint ${shown(f.save)}`, `${BIN} doc open ${shown(f.save)}`]
+        : uuid !== undefined
+          ? [`${BIN} lint ${id8(uuid)}`, `${BIN} inspect ${id8(uuid)} --named`]
+          : [];
+    return [...base, ...fontHelps()];
+  };
+  const fontHelps = (): string[] => (lintFonts !== null ? fontMissingHelp(lintFonts) : []);
+  const lintFailure = (): string =>
+    `finish: failed at lint: ${lintErrors} lint error${lintErrors === 1 ? "" : "s"}${f.preset !== undefined ? "; the export was skipped" : ""}`;
   try {
     if (uuid === undefined) {
       throw new StepFailure(
@@ -179,6 +201,7 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
       lines.push(emitKV([["saved", shown(out.path ?? path)]]));
       let inventory: Inventory | null = null;
       if (out.status !== "unchanged" || f.force || fresh.state === "none") inventory = await fetchInventory(client, uuid);
+      afterSave = inventory;
       try {
         recordSave(path, uuid, inventory, process.cwd(), { forced: verdict.forced, ...(own ? { fromPath: own } : {}) });
         lines.push(`manifest: ${basename(path)}.axi.json${verdict.forced ? " (forced)" : ""}`);
@@ -186,7 +209,21 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
         lines.push(`manifest: not updated (${err instanceof Error ? err.message : String(err)})`);
       }
     }
-    if (f.preset !== undefined && f.out !== undefined) {
+    if (f.lint) {
+      step = "lint";
+      let inv: Inventory;
+      try {
+        inv = afterSave ?? (await inspectForLint(client, uuid));
+      } catch (err) {
+        if (err instanceof TransportError) throw err;
+        throw new StepFailure(step, err instanceof Error ? err.message : String(err));
+      }
+      const rep = lintReport(inv, { minFont: DEFAULT_MIN_FONT, strict: false, kit: ctx.brand?.kit });
+      lines.push(...lintLines(rep, "lint"));
+      lintErrors = rep.errors;
+      if (hasMissingFont(rep)) lintFonts = (inv.missingFonts ?? []).map((m) => m.font);
+    }
+    if (f.preset !== undefined && f.out !== undefined && lintErrors === 0) {
       step = "export";
       let r;
       try {
@@ -217,14 +254,23 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
   } catch (err) {
     if (!(err instanceof StepFailure)) throw err;
     lines.push(`finish: failed at ${err.step}: ${err.message}`);
+    if (lintErrors > 0) lines.push(lintFailure());
     const doc = uuid === undefined ? undefined : ctx.opened.find((d) => d.uuid.toUpperCase() === uuid);
-    return { lines, helps: doc ? [...runDocHelp(BIN, false, ctx.text, [doc]), ...helps] : helps.length > 0 ? helps : null, failed: true, gone };
+    const all = [...new Set([...(doc ? runDocHelp(BIN, false, ctx.text, [doc]) : []), ...helps, ...(lintErrors > 0 ? lintHelps() : fontHelps())])];
+    return { lines, helps: all.length > 0 ? all : null, failed: true, gone };
+  }
+  if (lintErrors > 0) {
+    lines.push(lintFailure());
+    // The export was just blocked, so no export help; a document that is still open can be closed.
+    const keep = uuid !== undefined && !gone.includes(uuid) ? [`${BIN} doc close ${id8(uuid)}`] : [];
+    return { lines, helps: [...new Set([...lintHelps(), ...keep])], failed: true, gone };
   }
   if (uuid !== undefined && saved && f.save !== undefined) {
     if (f.close) helps.push(`${BIN} doc open ${shown(f.save)}`);
     else helps.push(`${BIN} doc close ${id8(uuid)}`, `${BIN} export ${id8(uuid)} PNG <path-under-Desktop>`);
-    return { lines, helps, failed: false, gone };
+    return { lines, helps: [...new Set([...helps, ...fontHelps()])], failed: false, gone };
   }
+  if (lintFonts !== null) return { lines, helps: [...new Set([...(helps.length > 0 ? helps : runDocHelp(BIN, true, ctx.text, ctx.opened)), ...fontHelps()])], failed: false, gone };
   return { lines, helps: helps.length > 0 ? helps : null, failed: false, gone };
 }
 

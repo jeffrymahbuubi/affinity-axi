@@ -1,7 +1,7 @@
 command: affinity-axi lint
 summary: Design checks before export: contrast, safe zone, minimum font, slot: names, off-kit colours (exit 1 on errors)
 args[1]{name,required,description}:
-  doc,yes,"session UUID, unique UUID prefix (8+ chars) or 'current'"
+  doc,yes,"session UUID, unique UUID prefix (8+ chars), 'current', or the path of a saved .af (opened for the check and closed again unless it was already open)"
 flags[8]{flag,default,description}:
   --brand,,"brand kit: a .brand.json path or a name under ./brands/ (default $AFFINITY_AXI_BRAND, then ./brand.json)"
   --platform,,check the safe insets of this platform row (see 'platforms'); default: the row matching each artboard's size
@@ -11,10 +11,11 @@ flags[8]{flag,default,description}:
   --out,,also write the findings as JSON to this path
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --help,,show this help
-examples[3]:
+examples[4]:
   affinity-axi lint 70E876CB
   affinity-axi lint 70E876CB --platform story --strict
   affinity-axi lint 70E876CB --brand brand.json --artboard ig-square
+  affinity-axi lint ~/Desktop/post.af --brand brand.json
 output[6]:
   status: ok
   ms: <n>

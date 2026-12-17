@@ -1,10 +1,17 @@
 // Receiver rule of the blocking-call guard: `.close(` is a hit unless the receiver
-// is proven to be a CurveBuilder (allowlist; unknown stays refused).
+// is proven to be a CurveBuilder or an SDK File (allowlist; unknown stays refused).
 //
 // Works on the `code` copy of maskScript (comments and string text blanked).
 // Proof is block-scoped: the name is resolved through the enclosing `{ }` blocks,
 // innermost first. Only `const NAME = new <ctor>(` counts; anything the rule does
 // not model fails closed (false).
+//
+// A File receiver needs two proofs: its only binding is `const NAME = File.create(`,
+// `File.createFromResource(` or `new File(`, and the name `File` itself has exactly
+// one binding, a plain `const { ..., File, ... } = require('/fs.js')` (module string
+// read from the `text` copy; `text` is required, else File proves nothing). `let`,
+// `var`, `File: F`, `fs.File.create(`, parameters, a re-declared `File` and chains
+// stay refused. `.closeAsync(` is never exempt.
 
 export const SAFE_CLOSE_CONSTRUCTORS: readonly string[] = ["CurveBuilder"];
 
@@ -81,8 +88,8 @@ function directText(code: string, pairs: Map<number, number>, from: number, to: 
   return out;
 }
 
-/** Bindings of `name` in a block's direct text: count, and whether the only one is a safe builder. */
-function bindings(direct: string, name: string): { count: number; safe: boolean } {
+/** Bindings of `name` in a block's direct text: count, whether the only one is a safe builder or a File init. */
+function bindings(direct: string, name: string): { count: number; safe: boolean; viaFile: boolean } {
   const n = escapeRe(name);
   const after = "(?![\\w$])";
   const count = (re: RegExp): number => (direct.match(re) ?? []).length;
@@ -97,7 +104,38 @@ function bindings(direct: string, name: string): { count: number; safe: boolean 
   }
   const ctors = SAFE_CLOSE_CONSTRUCTORS.map(escapeRe).join("|");
   const safe = new RegExp(`(?<![\\w$.])const\\s+${n}\\s*=\\s*new\\s+(?:${ctors})\\s*\\(`).test(direct);
-  return { count: total, safe: total === 1 && safe };
+  const fileInit = new RegExp(
+    `(?<![\\w$.])const\\s+${n}\\s*=\\s*(?:File\\s*\\.\\s*(?:create|createFromResource)\\s*\\(|new\\s+File\\s*\\()`,
+  ).test(direct);
+  return { count: total, safe: total === 1 && safe, viaFile: total === 1 && fileInit };
+}
+
+/** Is the only binding of `File` in this direct text a plain `const { ..., File, ... } = require('/fs.js')`? */
+function isFsFileImport(direct: string, textSlice: string): boolean {
+  const re = /(?<![\w$.])const\s*\{([^{}]*)\}\s*=\s*require\s*\(\s*(['"])( *)\2\s*\)/dg;
+  for (const m of direct.matchAll(re)) {
+    if (!m[1]!.split(",").some((e) => e.trim() === "File")) continue;
+    const [from, to] = m.indices![3]!;
+    if (textSlice.slice(from, to) === "/fs.js") return true;
+  }
+  return false;
+}
+
+/** Is `File`, resolved from dotIndex like any receiver, proven to be the one from /fs.js? */
+function isProvenFile(code: string, text: string, pairs: Map<number, number>, dotIndex: number): boolean {
+  if (isArrowParam(code, "File")) return false;
+  const blocks = [...pairs.entries()]
+    .filter(([open, close]) => open < dotIndex && close > dotIndex)
+    .sort((a, b) => b[0] - a[0]);
+  const scopes: Array<[number, number, number]> = blocks.map(([open, close]) => [open + 1, close, open]);
+  scopes.push([0, code.length, -1]);
+  for (const [from, to, open] of scopes) {
+    const direct = directText(code, pairs, from, to);
+    const found = bindings(direct, "File");
+    if (found.count > 0) return found.count === 1 && isFsFileImport(direct, text.slice(from, to));
+    if (open >= 0 && headerBinds(code, open, "File")) return false;
+  }
+  return false;
 }
 
 /** Does the block header at `open` bind `name` (parameter, catch, for declaration)? */
@@ -120,7 +158,7 @@ function headerBinds(code: string, open: number, name: string): boolean {
 }
 
 /** code = maskScript(source).code; dotIndex = offset of the "." of ".close". */
-export function isSafeCloseReceiver(code: string, dotIndex: number): boolean {
+export function isSafeCloseReceiver(code: string, dotIndex: number, text?: string): boolean {
   let k = skipWsBack(code, dotIndex - 1);
   if (code[k] === "?") k = skipWsBack(code, k - 1);
   if (k < 0) return false;
@@ -130,7 +168,7 @@ export function isSafeCloseReceiver(code: string, dotIndex: number): boolean {
   const { word: name, start } = wordEndingAt(code, k);
   const prev = code[skipWsBack(code, start - 1)];
   if (prev === "." || prev === ")" || prev === "]") return false;
-  return isProvenBuilder(code, dotIndex, name);
+  return isProvenBuilder(code, dotIndex, name, text);
 }
 
 /** Chain: `new CurveBuilder().a().b()` ending in `)` at k. */
@@ -150,17 +188,18 @@ function isSafeChain(code: string, k: number): boolean {
   }
 }
 
-function isProvenBuilder(code: string, dotIndex: number, name: string): boolean {
+function isProvenBuilder(code: string, dotIndex: number, name: string, text?: string): boolean {
   const pairs = braceMap(code);
   if (!pairs || isArrowParam(code, name)) return false;
+  const fileOk = (viaFile: boolean): boolean => viaFile && text !== undefined && isProvenFile(code, text, pairs, dotIndex);
   const blocks = [...pairs.entries()]
     .filter(([open, close]) => open < dotIndex && close > dotIndex)
     .sort((a, b) => b[0] - a[0]);
   for (const [open, close] of blocks) {
     const found = bindings(directText(code, pairs, open + 1, close), name);
-    if (found.count > 0) return found.safe;
+    if (found.count > 0) return found.safe || fileOk(found.viaFile);
     if (headerBinds(code, open, name)) return false;
   }
   const found = bindings(directText(code, pairs, 0, code.length), name);
-  return found.count > 0 && found.safe;
+  return found.count > 0 && (found.safe || fileOk(found.viaFile));
 }

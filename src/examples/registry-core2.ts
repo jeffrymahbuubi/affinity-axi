@@ -30,7 +30,7 @@ export const CORE2_EXAMPLES: readonly Example[] = [
     id: "brand-check",
     feature: "brand check",
     title: "Check a brand kit",
-    summary: "Check that the kit's fonts are installed, its logo is readable and its colour pairs have enough contrast",
+    summary: "Check that the kit's fonts are available in Affinity, its logo is readable and its colour pairs have enough contrast",
     commands: ["$BIN brand check examples/_brand/brand.json"],
     output: ["name: Lumen Studio", "path: examples/_brand/brand.json", "checks[5]{check,status,note}:"],
     images: [],

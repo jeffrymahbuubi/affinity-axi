@@ -21,7 +21,12 @@ export interface ConnectOptions { url?: string; timeoutMs?: number; readPreamble
 export type ConnectFn = (opts?: ConnectOptions) => Promise<AffinityClient>;
 
 export class McpError extends AxiError {}      // exit 1
-export class ConnectError extends AxiError {}  // exit 1, suggestion is the Settings fix
+export type ConnectStage = "invalid-url" | "closed" | "silent" | "foreign";
+/** exit 1; `stage` says how far the connection got, `why` is the cause in a few words. */
+export class ConnectError extends AxiError {
+  stage: ConnectStage = "closed";
+  why = "";
+}
 
 export type ScriptOutcome =
   | { kind: "ok"; text: string }

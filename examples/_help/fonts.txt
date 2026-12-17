@@ -1,5 +1,5 @@
 command: affinity-axi fonts
-summary: List installed fonts with exact postscript names (the reliable key for variable fonts)
+summary: List the fonts available in Affinity with exact postscript names (the reliable key for variable fonts)
 flags[5]{flag,default,description}:
   --grep,,case-insensitive regex matched against family or postscript name
   --family,,exact family name (case-insensitive)

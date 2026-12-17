@@ -17,12 +17,12 @@ export const LAYOUT_INDEX: readonly HelperInfo[] = [
   { name: "axiArtboards", signature: "axiArtboards(doc, specs, {gap})", summary: "add artboards [{name,w,h,fill} or {platform,name?,fill?}] in a row from 0,0 (or after the existing ones), top-aligned, gap px apart (default 100); returns [{name,x,y,w,h}]" },
   { name: "axiOn", signature: "axiOn(doc, name)", summary: "select the artboard so new nodes land inside it, and return its origin {name,x,y,w,h}; coordinates stay in the spread, so draw at origin.x + dx" },
   { name: "axiSafeZone", signature: "axiSafeZone(doc, artboardName, platformKey, {overlay})", summary: "add guides at the platform's safe-area insets on that artboard (story: 250 px top, 340 px bottom); guides show in the editor only; overlay:true also draws locked translucent red bands named axi-safe-zone so a render shows them (delete before export); returns [{horizontal,pos}], empty when the platform has no safe area" },
-  { name: "axiFitText", signature: "axiFitText(doc, {x,y,w,h,text,font,size,minSize,maxLines,colour,align,leading,spacing,name})", summary: "wrapped text in the box x,y,w,h, shrunk from size toward minSize until it fits the box and maxLines; name sets the node's userDescription; returns {size,lines,overflow,node}; overflow true means even minSize does not fit" },
+  { name: "axiFitText", signature: "axiFitText(doc, {x,y,w,h,text,font,size,minSize,maxLines,colour,align,valign,leading,spacing,name})", summary: "wrapped text in the box x,y,w,h, shrunk from size toward minSize until it fits the box and maxLines; valign t|m|b (default t) moves the frame so the visible text (ink box) sits at the top, middle or bottom of the box, and a later text change re-flows from the frame top; name sets the node's userDescription; returns {size,lines,overflow,node}, plus ink {x,y,w,h} and dy with valign m or b; overflow true means even minSize does not fit" },
   { name: "axiShrinkText", signature: "axiShrinkText(doc, ref, {w,h,minSize})", summary: "shrink an existing text node (ref as axiFind) until its box is <= w by h (a frame text node must also have a spread visible box, the one inspect reports, no taller than h plus max(4, 5% of h); that box's width is ignored), bisecting in 0.5 px steps from its current size down to minSize (default half the size, at least 8); returns {from,size,fits}; from === size when it already fit, fits false means even minSize does not fit (the node is left at minSize)" },
 ];
 
 /** Internal building blocks, not in the index. */
-export const LAYOUT_INTERNAL: readonly string[] = ["axiFindArtboard"];
+export const LAYOUT_INTERNAL: readonly string[] = ["axiFindArtboard", "axiInkBox", "axiValign"];
 
 export const LAYOUT_SOURCE: string = String.raw`
 // Internal: the artboard named name as an ArtboardInterface; throws with the names present.
@@ -31,6 +31,26 @@ function axiFindArtboard(doc, name) {
   const hit = all.find(function (a) { return a.description === name; });
   if (!hit) { throw new Error('no artboard named ' + name + '; present: ' + (all.map(function (a) { return a.description; }).join(', ') || 'none')); }
   return hit;
+}
+
+// Internal: the ink box {x,y,w,h} of node, the visible extent in spread coordinates
+// (getExactSpreadVisibleBox(false, false), as inspect does, so an artboard does not clip it).
+function axiInkBox(node) {
+  const b = node.getExactSpreadVisibleBox(false, false);
+  return { x: b.x, y: b.y, w: b.width, h: b.height };
+}
+
+// Internal: move the selected text node vertically so its ink box sits at the middle
+// ('m') or bottom ('b') of box {x,y,w,h}. No move when the ink is empty or taller than
+// the box, or the shift is under 0.01. Returns {ink, dy} (ink after the move).
+function axiValign(doc, node, box, valign) {
+  const ink = axiInkBox(node);
+  if (!(ink.h > 0) || ink.h > box.h + 0.5) { return { ink: ink, dy: 0 }; }
+  const target = valign === 'm' ? box.y + (box.h - ink.h) / 2 : box.y + box.h - ink.h;
+  const dy = target - ink.y;
+  if (Math.abs(dy) <= 0.01) { return { ink: ink, dy: 0 }; }
+  axiMove(doc, 0, dy);
+  return { ink: { x: ink.x, y: ink.y + dy, w: ink.w, h: ink.h }, dy: dy };
 }
 
 // One rectangular artboard named name at x,y (default 0,0) of size w,h; fill is
@@ -135,7 +155,8 @@ function axiSafeZone(doc, artboardName, platformKey, o) {
 // line count is <= maxLines (default unlimited). Measured on a real text frame
 // with the ink box (getExactSpreadVisibleBox), after transforms, so wrapping,
 // leading and font metrics are the actual ones. leading is relative (default 1.2);
-// colour, align (l c r j) and spacing as axiParagraph. Returns {size, lines,
+// colour, align (l c r j) and spacing as axiParagraph. valign t|m|b (default t) is
+// applied once, after the final frame is placed. Returns {size, lines,
 // overflow, node}; overflow is true when even minSize does not fit (the text is
 // then placed at minSize anyway).
 function axiFitText(doc, o) {
@@ -149,6 +170,7 @@ function axiFitText(doc, o) {
   if (o.maxLines !== undefined && !(o.maxLines >= 1 && Math.floor(o.maxLines) === o.maxLines)) { throw new Error('axiFitText: maxLines must be a whole number >= 1'); }
   const lead = o.leading === undefined ? 1.2 : o.leading;
   if (!(lead >= 0.8 && lead <= 3)) { throw new Error('axiFitText: leading must be 0.8..3 (relative to the text height)'); }
+  if (o.valign !== undefined && o.valign !== 't' && o.valign !== 'm' && o.valign !== 'b') { throw new Error('axiFitText: valign must be t, m or b'); }
   const place = function (size, h, name) {
     return axiParagraph(doc, { x: o.x, y: o.y, w: o.w, h: h, text: o.text, font: o.font, size: size, colour: o.colour, lead: lead, spacing: o.spacing, align: o.align, name: name });
   };
@@ -183,7 +205,13 @@ function axiFitText(doc, o) {
     }
   }
   const node = place(size, o.h, o.name);
-  return { size: size, lines: m.lines, overflow: overflow, node: node };
+  const r = { size: size, lines: m.lines, overflow: overflow, node: node };
+  if (o.valign === 'm' || o.valign === 'b') {
+    const v = axiValign(doc, node, { x: o.x, y: o.y, w: o.w, h: o.h }, o.valign);
+    r.ink = v.ink;
+    r.dy = v.dy;
+  }
+  return r;
 }
 
 // Shrink the text of an existing node (ref as axiFind) until its ink box is at

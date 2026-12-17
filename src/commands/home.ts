@@ -6,7 +6,7 @@ import { classify, resultText } from "../affinity/result.js";
 import { HOME_INFO } from "../affinity/scripts.js";
 import { resolveUrl, version } from "../mcp/connect.js";
 import { print } from "../output/toon.js";
-import { type AffinityClient, type ConnectFn, type DocInfo } from "../mcp/types.js";
+import { ConnectError, type AffinityClient, type ConnectFn, type DocInfo } from "../mcp/types.js";
 import {
   TOOL,
   renderBrief,
@@ -64,7 +64,11 @@ async function gather(connect: ConnectFn, flag: string | undefined): Promise<Hom
     client = await connect(flag ? { url: flag } : {});
   } catch (err) {
     debug(`connect failed: ${err instanceof Error ? err.message : String(err)}`);
-    return { connected: false, url: resolveUrl({ url: flag }) };
+    const url = resolveUrl({ url: flag });
+    if (err instanceof ConnectError && (err.stage === "silent" || err.stage === "foreign")) {
+      return { connected: false, url, stage: err.stage, why: err.why, ...(err.suggestion ? { fix: err.suggestion } : {}) };
+    }
+    return { connected: false, url };
   }
   try {
     const { info, note } = await readInfo(client);

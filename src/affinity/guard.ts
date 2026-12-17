@@ -66,8 +66,9 @@ export function scanForAi(source: string): AiHit[] {
 // unsaved document had to be force-quit). The scan runs on a masked copy of the
 // script (script-mask.ts): comments and string text are blanked, so a mention in
 // either is not a hit. `.close(` is a hit unless its receiver is proven to be a
-// CurveBuilder (close-receiver.ts); `.closeAsync(` and `/dialog.js` are never
-// exempt. Still textual: dynamic property access is not seen.
+// CurveBuilder or an SDK File from `require('/fs.js')` (close-receiver.ts, which
+// gets the masked text copy to read the module string); `.closeAsync(` and
+// `/dialog.js` are never exempt. Still textual: dynamic property access is not seen.
 const CLOSE_RE = /\.close\s*\(/g;
 const CLOSE_ASYNC_RE = /\.closeAsync\s*\(/g;
 const DIALOG_RE = /require\s*\(\s*(['"`])\/dialog\.js\1\s*\)/g;
@@ -77,7 +78,7 @@ export function scanForBlocking(source: string): AiHit[] {
   const { code, text } = maskScript(source);
   const found: Array<{ identifier: string; index: number }> = [];
   for (const m of code.matchAll(CLOSE_RE)) {
-    if (!isSafeCloseReceiver(code, m.index)) found.push({ identifier: "close()", index: m.index });
+    if (!isSafeCloseReceiver(code, m.index, text)) found.push({ identifier: "close()", index: m.index });
   }
   for (const m of code.matchAll(CLOSE_ASYNC_RE)) found.push({ identifier: "closeAsync()", index: m.index });
   for (const m of text.matchAll(DIALOG_RE)) {

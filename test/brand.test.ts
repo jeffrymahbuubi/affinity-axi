@@ -279,10 +279,10 @@ describe("brand check (fake server)", () => {
     stub([["Helvetica", "Helvetica", ""]]);
     const r = await runCommand(check, [writeKit("brand.json")]);
     expect(r.code).toBe(1);
-    expect(r.stdout).toContain("font headline,fail,Helvetica-Bold is not installed; similar: Helvetica");
+    expect(r.stdout).toContain("font headline,fail,Helvetica-Bold is not available in Affinity; similar: Helvetica");
     expect(r.stdout).toContain("install Helvetica-Bold on this machine as .ttf or .otf");
     expect(r.stdout).toContain("fonts --grep helvetica");
-    expect(r.stdout).toContain("if it cannot be installed: outline the text");
+    expect(r.stdout).toContain("if it cannot be made available: outline the text");
   });
 
   it("a low-contrast pair is a warn, not a fail", async () => {

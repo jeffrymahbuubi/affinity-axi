@@ -10,23 +10,29 @@ import { fontHint } from "../src/commands/run-parts.js";
 import { fakeConnect, runCommand } from "./fake-mcp/client.js";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
 
-const LINE2 = "if it cannot be installed: outline the text where the font is installed (axiOutline, run --with-helpers) and reuse the curves, or use an installed font";
+const LINE2 = "a font installed while Affinity was running loads only after an Affinity restart: restart Affinity, then check again";
+const LINE3 = "a font the operating system lists but Affinity does not may be one Affinity hides: check affinity-axi fonts --full and pick a listed font";
+const LINE4 = "if it cannot be made available: outline the text where the font works (axiOutline, run --with-helpers) and reuse the curves, or use a font that affinity-axi fonts lists";
 
 describe("fontMissingHelp", () => {
   it("names one font and its lower-case stem", () => {
     expect(fontMissingHelp(["Wix-Bold"])).toEqual([
       "install Wix-Bold on this machine as .ttf or .otf (a .woff or .woff2 web font cannot be installed), then check: affinity-axi fonts --grep wix",
       LINE2,
+      LINE3,
+      LINE4,
     ]);
   });
   it("no names gives 'the font' and <name>", () => {
-    const [a, b] = fontMissingHelp([]);
+    const [a, b, c, d] = fontMissingHelp([]);
     expect(a).toBe("install the font on this machine as .ttf or .otf (a .woff or .woff2 web font cannot be installed), then check: affinity-axi fonts --grep <name>");
     expect(b).toBe(LINE2);
+    expect(c).toBe(LINE3);
+    expect(d).toBe(LINE4);
   });
   it("names at most three of four fonts", () => {
     const out = fontMissingHelp(["A-1", "B-2", "C-3", "D-4"]);
-    expect(out).toHaveLength(2);
+    expect(out).toHaveLength(4);
     expect(out[0]).toContain("install A-1, B-2, C-3 on this machine");
     expect(out[0]).not.toContain("D-4");
     expect(out[0]).toContain("--grep a");
@@ -71,6 +77,10 @@ describe("run through the fake server", () => {
     expect(r.code).toBe(1);
     expect(r.stdout).toContain("install Wix-Bold on this machine as .ttf or .otf");
     expect(r.stdout).toContain(LINE2);
+  });
+
+  it("no help line says a font is installed or not installed", () => {
+    for (const l of fontMissingHelp(["Wix-Bold"]).slice(1)) expect(l).not.toMatch(/not installed|is installed/);
   });
 
   it("an ok run has no font help", async () => {

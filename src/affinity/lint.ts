@@ -245,7 +245,7 @@ export function lintInventory(inv: Inventory, opts: LintOptions): { findings: Fi
     const inScopeNodes = m.nodes.filter((p) => nodes.some((n) => n.path === p));
     const first = inScopeNodes[0] === undefined ? undefined : nodes.find((n) => n.path === inScopeNodes[0]);
     if (!first) continue;
-    add("warning", "font-missing", first, `${m.font} not installed; Affinity substitutes it in renders and exports (${inScopeNodes.length} text node${inScopeNodes.length === 1 ? "" : "s"})`);
+    add("warning", "font-missing", first, `${m.font} is not available in Affinity, which substitutes it in renders and exports (${inScopeNodes.length} text node${inScopeNodes.length === 1 ? "" : "s"})`);
   }
 
   const findings = all.sort((a, b) => (a.severity === b.severity ? byPath(a, b) : a.severity === "error" ? -1 : 1));
