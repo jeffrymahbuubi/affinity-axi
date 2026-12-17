@@ -47,6 +47,14 @@ function parseFrame(raw: string): SseFrame | null {
 
 export type SseFailure = "refused" | "status" | "timeout" | "closed" | "network";
 
+/**
+ * Did the port accept the connection? A reset means yes even when no "connect" event came first:
+ * Linux reports an immediate reset as the result of the connect itself. A closed port is ECONNREFUSED.
+ */
+export function reachedTcp(connected: boolean, code: string | undefined): boolean {
+  return connected || code === "ECONNRESET" || code === "EPIPE";
+}
+
 /** Failure to open the stream or to receive the endpoint frame. */
 export class SseError extends Error {
   /** `tcp` is true once the request's socket had connected. */
@@ -141,7 +149,7 @@ export function openSse(base: string, handlers: SseHandlers, timeoutMs: number):
     req.on("error", (e: NodeJS.ErrnoException) => {
       if (ready) return ended(e.message);
       const refused = e.code === "ECONNREFUSED";
-      fail(new SseError(refused ? "connection refused" : (e.code ?? e.message), refused ? "refused" : "network", tcp));
+      fail(new SseError(refused ? "connection refused" : (e.code ?? e.message), refused ? "refused" : "network", reachedTcp(tcp, e.code)));
     });
     req.on("socket", (socket) => {
       if (!socket.connecting) tcp = true;

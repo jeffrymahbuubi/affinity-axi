@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connect, CONNECT_SUGGESTION, FOREIGN_SUGGESTION, SILENT_SUGGESTION } from "../src/mcp/connect.js";
 import { RpcSession } from "../src/mcp/client.js";
+import { reachedTcp } from "../src/mcp/sse.js";
 import { ConnectError } from "../src/mcp/types.js";
 import { startFakeServer, type FakeServer } from "./fake-mcp/server.js";
 import { make as makeFonts } from "../src/commands/fonts.js";
@@ -98,6 +99,13 @@ describe("connect stages", () => {
   it("a listener that resets the connection is foreign", async () => {
     const url = await tcp((s) => s.resetAndDestroy());
     expect((await fail(url)).stage).toBe("foreign");
+  });
+
+  it("a reset counts as accepted even without a connect event (Linux); a refusal and no answer do not", () => {
+    expect(reachedTcp(false, "ECONNRESET")).toBe(true);
+    expect(reachedTcp(false, "EPIPE")).toBe(true);
+    expect(reachedTcp(true, undefined)).toBe(true);
+    for (const code of ["ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ENOTFOUND", undefined]) expect(reachedTcp(false, code)).toBe(false);
   });
 
   it("a listener that sends non-HTTP bytes is foreign", async () => {
