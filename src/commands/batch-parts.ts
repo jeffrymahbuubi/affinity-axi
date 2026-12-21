@@ -105,6 +105,10 @@ export interface Ctx {
   timer: StepTimer; // the current record's timer
   recovery?: string; // the status line of a recovery that did not finish (not "done")
   recoveryHelps?: string[]; // the help lines that go with it
+  quit?: boolean; // the recovery found Affinity gone (nothing accepts connections): no left-open report, a resume line instead
+  settleMs: number; // --settle: wait after each document close before the next record
+  settleDue: boolean; // a document was just closed and the wait has not happened yet
+  settled: number; // waits made
 }
 
 const RASTER_EXT = /\.(png|jpe?g|webp)$/i;
@@ -191,6 +195,10 @@ export async function recoverRecord(c: Ctx, connect: ConnectFn, url: string | un
     c.leftOpen.push(d.uuid);
     if (!d.dirty) c.leftClean.add(d.uuid);
     c.known.add(d.uuid.toUpperCase());
+  }
+  if (r.status === "unreachable" && r.stage === "closed") {
+    c.quit = true;
+    return [];
   }
   if (r.status !== "listed") {
     c.recovery = leftOpenStatusLine(r);

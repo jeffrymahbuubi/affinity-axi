@@ -2,7 +2,7 @@ command: affinity-axi batch
 summary: Run a template script once per data record (JSON or CSV) over one connection
 args[1]{name,required,description}:
   template,yes,"path to the .js template; it reads ARGS (the record plus key, index, outDir, outBase)"
-flags[19]{flag,default,description}:
+flags[21]{flag,default,description}:
   --data,,"records: a .json array of objects, or a .csv with a header row (required)"
   --key,,"record field that names each record (default: the record index); made filesystem-safe, must be unique"
   --with-helpers,,append the axi* SDK helpers after the template (see: affinity-axi helpers)
@@ -16,16 +16,19 @@ flags[19]{flag,default,description}:
   --keep-open,,allow more than 10 records without --save-dir: every record's document stays open in Affinity (save or close them afterwards)
   --on-exists,,"when a record's files exist: error (default: a .af affinity-axi did not save, or that was edited since, fails the record), skip (do not run the record when its .af and export exist), overwrite (same as --force) (error|skip|overwrite)"
   --limit,,process only the first N records
+  --from,,begin at the record with this key (as printed in the rows); earlier records are listed as skipped; the resume line after an Affinity crash uses it
+  --settle,0,"wait this many milliseconds after each document close before the next record (0 to 60000; a workaround to try when Affinity crashes between records, not a fix)"
   --force,,overwrite a .af that was changed outside affinity-axi (stale manifest) or that affinity-axi never saved (no manifest)
   --continue-on-error,,keep going after a failed record (default: stop at the first failure)
   --timing,,"add a steps cell to each row (ms per step: script, save, export, close, …) and a timing list after the summary"
   --timeout,60000,per-record script timeout in milliseconds
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --help,,show this help
-examples[3]:
+examples[4]:
   affinity-axi batch post.js --data posts.json --key slug --with-helpers --out-dir ~/Desktop/out --save-dir ~/Desktop/af
   affinity-axi batch post.js --data posts.json --key slug --with-helpers --export PNG --out-dir ~/Desktop/out --save-dir ~/Desktop/out/af
   affinity-axi batch og-card.js --data pages.csv --key slug --limit 3 --continue-on-error
+  affinity-axi batch post.js --data posts.json --key slug --save-dir ~/Desktop/af --from spring-sale
 output[3]:
   batch[2]{key,status,doc,ms,note}:
   summary: ok=2 failed=0 skipped=0 ms=<n>

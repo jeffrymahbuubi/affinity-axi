@@ -57,7 +57,11 @@ function rig(listing: Doc[] | Error | string, over: Partial<LeftOpenInput> = {},
   };
   return { input, connects: () => connects, sleeps };
 }
-const refused = (): ConnectError => new ConnectError("cannot reach Affinity [ECONNREFUSED]", "start it");
+const refused = (stage?: ConnectError["stage"]): ConnectError => {
+  const e = new ConnectError("cannot reach Affinity [ECONNREFUSED]", "start it");
+  if (stage !== undefined) e.stage = stage;
+  return e;
+};
 const onlyListing = (): boolean => sent.length > 0 && sent.every((s) => s.includes("affinity-axi:list-documents"));
 
 describe("listLeftOpen", () => {
@@ -116,6 +120,22 @@ describe("listLeftOpen", () => {
     const res = await listLeftOpen(r.input);
     expect(res.status).toBe("unreachable");
     expect(r.connects()).toBe(3);
+  });
+
+  it("stage is closed after refused connects and silent for a silent stage", async () => {
+    const closed = await listLeftOpen(rig([], {}, () => refused()).input);
+    expect(closed).toMatchObject({ status: "unreachable", stage: "closed" });
+    const silent = await listLeftOpen(rig([], {}, () => refused("silent")).input);
+    expect(silent).toMatchObject({ status: "unreachable", stage: "silent" });
+  });
+
+  it("stage is absent when listed and for an error that is not a ConnectError", async () => {
+    expect("stage" in (await listLeftOpen(rig([unsaved(1)]).input))).toBe(false);
+    const plain = await listLeftOpen(rig(new Error("boom")).input);
+    expect(plain.status).toBe("unreachable");
+    expect("stage" in plain).toBe(false);
+    const listedAfterRefusal = await listLeftOpen(rig([unsaved(1)], {}, (n) => (n === 1 ? refused() : undefined)).input);
+    expect("stage" in listedAfterRefusal).toBe(false);
   });
 
   it("never throws on a plain Error or an unparsable listing", async () => {

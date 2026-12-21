@@ -1,11 +1,12 @@
 // After a script call that timed out or lost the connection: reconnect once (bounded), read ONE listing,
 // name the documents that are new since the call started and record the unsaved ones in the ledger.
 // Read-only: the only script sent is the listing; nothing is closed or saved. Never throws.
+// An unreachable result carries the stage of the last refused connect: "closed" means Affinity is gone.
 
 import { markOwned, readOwned } from "../affinity/owned.js";
 import { LIST_DOCUMENTS } from "../affinity/scripts.js";
 import { emitList } from "../output/toon.js";
-import type { ConnectFn } from "../mcp/types.js";
+import { ConnectError, type ConnectFn, type ConnectStage } from "../mcp/types.js";
 import { leftOpenNote } from "./batch-parts.js";
 import { callJson, type DocListing } from "./run.js";
 import { runDocHelp } from "./run-parts.js";
@@ -32,6 +33,8 @@ export interface LeftOpenResult {
   status: LeftOpenStatus;
   detail: string; // one line; "" when listed
   remaining: DocListing["documents"]; // listing order; [] unless listed
+  /** The stage of the last failed connect when that error is a ConnectError ("closed": nothing accepts connections); absent when listed. */
+  stage?: ConnectStage;
 }
 
 const msgOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim();
@@ -46,6 +49,7 @@ export async function listLeftOpen(input: LeftOpenInput): Promise<LeftOpenResult
     const deadline = now() + t.budgetMs;
     let listing: DocListing | undefined;
     let strikes = 0;
+    let stage: ConnectStage | undefined;
     while (listing === undefined) {
       let busy = false;
       let msg = "";
@@ -68,11 +72,12 @@ export async function listLeftOpen(input: LeftOpenInput): Promise<LeftOpenResult
         client?.close();
         client = undefined;
         msg = msgOf(err);
+        stage = err instanceof ConnectError ? err.stage : undefined;
         busy = /timed out/.test(msg);
       }
       strikes = busy ? 0 : strikes + 1;
       if (strikes >= t.deadStrikes || now() + t.waitMs >= deadline) {
-        return { status: busy ? "busy" : "unreachable", detail: msg, remaining: [] };
+        return { status: busy ? "busy" : "unreachable", detail: msg, remaining: [], ...(stage !== undefined ? { stage } : {}) };
       }
       await sleep(t.waitMs);
     }

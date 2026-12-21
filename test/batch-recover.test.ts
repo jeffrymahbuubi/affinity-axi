@@ -70,7 +70,12 @@ function failingSecond(err: Error, opts: { refuseAfterFirst?: boolean } = {}): {
   let templates = 0;
   const connect: ConnectFn = async (o) => {
     n++;
-    if (opts.refuseAfterFirst && n > 1) throw new ConnectError("cannot reach Affinity [ECONNREFUSED]", "start it");
+    if (opts.refuseAfterFirst && n > 1) {
+      // stage "silent": a port that answers nothing is not a quit (the quit path is covered in batch-quit.test.ts)
+      const refused = new ConnectError("cannot reach Affinity [ECONNREFUSED]", "start it");
+      refused.stage = "silent";
+      throw refused;
+    }
     const c = await fakeConnect()(o);
     const orig = c.callTool.bind(c);
     c.callTool = (name, a, cOpts) => (String(a["script"] ?? "").includes("TEMPLATE_MARK") && ++templates === 2 ? Promise.reject(err) : orig(name, a, cOpts));
