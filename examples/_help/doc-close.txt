@@ -2,8 +2,10 @@ command: affinity-axi doc close
 summary: Close a document that has no unsaved changes (doc save it first); --mine closes every clean document affinity-axi created from this folder
 args[1]{name,required,description}:
   doc,no,"session UUID, unique UUID prefix (8+ chars) or 'current'; not with --mine"
-flags[5]{flag,default,description}:
+flags[7]{flag,default,description}:
   --mine,,close every open document affinity-axi created from this folder that has no unsaved changes; unsaved ones are kept and listed
+  --settle,,"wait this many milliseconds before and after each document close (default 500, 0 = off, up to 60000; AFFINITY_AXI_SETTLE_MS changes the default); works around an Affinity crash in close"
+  --relaunch,,"when Affinity quits or crashes during this command: start it again, wait for its MCP server (up to 120 s) and continue; macOS and Windows"
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --brief,,accepted for loops; the output is already the one closed: line
   --quiet,,same as --brief

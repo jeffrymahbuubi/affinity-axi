@@ -64,7 +64,12 @@ function breaking(marker: string | RegExp, err: Error, opts: { refuseAfterFirst?
   let n = 0;
   const connect: ConnectFn = async (o) => {
     n++;
-    if (opts.refuseAfterFirst && n > 1) throw new ConnectError("cannot reach Affinity [ECONNREFUSED]", "start it");
+    if (opts.refuseAfterFirst && n > 1) {
+      // "silent": not a quit (a refused port with stage "closed" is one, see run-quit.test.ts).
+      const e = new ConnectError("cannot reach Affinity [ECONNREFUSED]", "start it");
+      e.stage = "silent";
+      throw e;
+    }
     const c = await fakeConnect()(o);
     const orig = c.callTool.bind(c);
     c.callTool = (name, a, cOpts) => {

@@ -111,6 +111,7 @@ describe("axiGrade selectiveColour", () => {
     const grade = HELPER_INDEX.find((r) => r.name === "axiGrade")!;
     const look = HELPER_INDEX.find((r) => r.name === "axiLook")!;
     expect(grade.summary).toMatch(/selectiveColour/);
+    expect(grade.summary).toContain("above 1 darker");
     expect(look.signature).toBe("axiLook(name, overrides?)");
     expect(look.summary).toMatch(/airy/);
   });

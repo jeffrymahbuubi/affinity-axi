@@ -17,7 +17,7 @@ flags[21]{flag,default,description}:
   --on-exists,,"when a record's files exist: error (default: a .af affinity-axi did not save, or that was edited since, fails the record), skip (do not run the record when its .af and export exist), overwrite (same as --force) (error|skip|overwrite)"
   --limit,,process only the first N records
   --from,,begin at the record with this key (as printed in the rows); earlier records are listed as skipped; the resume line after an Affinity crash uses it
-  --settle,0,"wait this many milliseconds after each document close before the next record (0 to 60000; a workaround to try when Affinity crashes between records, not a fix)"
+  --settle,,"wait this many milliseconds before and after each document close (default 500, 0 = off, up to 60000; AFFINITY_AXI_SETTLE_MS changes the default); works around an Affinity crash in close"
   --force,,overwrite a .af that was changed outside affinity-axi (stale manifest) or that affinity-axi never saved (no manifest)
   --continue-on-error,,keep going after a failed record (default: stop at the first failure)
   --timing,,"add a steps cell to each row (ms per step: script, save, export, close, …) and a timing list after the summary"

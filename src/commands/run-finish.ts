@@ -1,6 +1,7 @@
 // The finish steps of `run`: --save, --export, --close. Flag validation is pure (before any
 // connection); the checks before the script and the steps after it need the connection. A failed script is
-// never saved or exported (plan F3, F8, F9).
+// never saved or exported (plan F3, F8, F9). A lost connection in a step returns what was done so far
+// (`interrupted`); --close waits --settle ms before and after the close (#25).
 
 import { mkdirSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -23,6 +24,8 @@ import { recordExports } from "./fill-export.js";
 import { checkExportTarget, exportTo, reportedUuid, requirePreset } from "./finish.js";
 import { callJson, type DocListing } from "./run.js";
 import { runDocHelp } from "./run-parts.js";
+import type { Sleep } from "./batch-resume.js";
+import type { QuitStep } from "./close-guard.js";
 import { FatalRecord } from "./fill-parts.js";
 import { DEFAULT_MIN_FONT, hasMissingFont, inspectForLint, lintLines, lintReport } from "./lint-core.js";
 
@@ -128,6 +131,20 @@ export interface FinishResult {
   gone: string[];
   /** Documents of a failed run that are still open (set by the failed path only). */
   remaining?: DocListing["documents"];
+  /** Set when a step lost the connection; `lines` then holds what was done before it. */
+  interrupted?: Interrupted;
+}
+
+export interface Interrupted {
+  step: QuitStep;
+  error: Error;
+  /** Paths as printed, set only for what was confirmed written. */
+  saved?: string;
+  exported?: string;
+  preset?: string;
+  /** Lint errors were found before the connection was lost. */
+  lintFailed: boolean;
+  fontHelps: string[];
 }
 
 export interface FinishCtx {
@@ -138,11 +155,14 @@ export interface FinishCtx {
   brand: { kit: BrandKit; ref: BrandRef } | undefined;
   /** The Desktop folder (preCheck's return value); needed for an --out inside a dot-folder. */
   desktop?: string;
+  /** The --settle wait around the close (0: none). */
+  settleMs: number;
+  sleep: Sleep;
 }
 
 class StepFailure extends Error {
   constructor(
-    readonly step: string,
+    readonly step: QuitStep,
     message: string,
   ) {
     super(message);
@@ -155,8 +175,10 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
   const lines: string[] = [];
   const helps: string[] = [];
   const gone: string[] = [];
-  let step = f.save !== undefined ? "save" : f.lint ? "lint" : f.preset !== undefined ? "export" : f.close ? "close" : "save";
+  let step: QuitStep = f.save !== undefined ? "save" : f.lint ? "lint" : f.preset !== undefined ? "export" : f.close ? "close" : "save";
   let saved = false;
+  let savedPath: string | undefined;
+  let exportedPath: string | undefined;
   let afterSave: Inventory | null = null;
   let lintErrors = 0;
   let lintFonts: string[] | null = null;
@@ -198,7 +220,8 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
         throw new StepFailure(step, `save reported success but ${shown(path)} was not written`);
       }
       saved = true;
-      lines.push(emitKV([["saved", shown(out.path ?? path)]]));
+      savedPath = shown(out.path ?? path);
+      lines.push(emitKV([["saved", savedPath]]));
       let inventory: Inventory | null = null;
       if (out.status !== "unchanged" || f.force || fresh.state === "none") inventory = await fetchInventory(client, uuid);
       afterSave = inventory;
@@ -234,7 +257,8 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
         if (err instanceof FatalRecord) throw new TransportError(err.message);
         throw new StepFailure(step, err instanceof Error ? err.message : String(err));
       }
-      lines.push(emitKV([["exported", shown(r.path)]]));
+      exportedPath = shown(r.path);
+      lines.push(emitKV([["exported", exportedPath]]));
       if (r.size !== "") lines.push(`size: ${r.size}`);
       lines.push(`bytes: ${r.bytes}`);
       if (r.staged) lines.push(emitKV(stagedPairs([...new Set([...(r.leftover ? [r.leftover] : []), ...r.stuck])])));
@@ -245,13 +269,28 @@ export async function finishOk(client: AffinityClient, f: FinishFlags, ctx: Fini
     }
     if (f.close) {
       step = "close";
+      if (ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
       const r = await runDocScript<{ status: string }>(client, DOC_CLOSE(uuid), "closing the document");
       if (r.status === "dirty") throw new StepFailure(step, `document ${uuid} has unsaved changes; add --save <path>.af`);
       if (r.status !== "closed" && r.status !== "missing") throw new StepFailure(step, `the document did not close (${r.status}); check Affinity for a dialog`);
       gone.push(uuid);
       lines.push("closed: true");
+      if (r.status === "closed" && ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
     }
   } catch (err) {
+    if (err instanceof TransportError) {
+      if (lintErrors > 0) lines.push(lintFailure());
+      const interrupted: Interrupted = {
+        step,
+        error: err,
+        ...(savedPath !== undefined ? { saved: savedPath } : {}),
+        ...(exportedPath !== undefined ? { exported: exportedPath } : {}),
+        ...(f.preset !== undefined ? { preset: f.preset } : {}),
+        lintFailed: lintErrors > 0,
+        fontHelps: fontHelps(),
+      };
+      return { lines, helps: null, failed: true, gone, interrupted };
+    }
     if (!(err instanceof StepFailure)) throw err;
     lines.push(`finish: failed at ${err.step}: ${err.message}`);
     if (lintErrors > 0) lines.push(lintFailure());

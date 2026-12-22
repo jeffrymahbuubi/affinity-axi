@@ -2,7 +2,7 @@ command: affinity-axi run
 summary: Run a script file in Affinity and print its console output
 args[1]{name,required,description}:
   file,yes,path to the .js script
-flags[17]{flag,default,description}:
+flags[19]{flag,default,description}:
   --args,,JSON injected as `const ARGS = <json>;` on line 1 (without it ARGS is {})
   --args-file,,path to a JSON file injected like --args (read by the CLI)
   --timeout,60000,script timeout in milliseconds
@@ -18,6 +18,8 @@ flags[17]{flag,default,description}:
   --out,,"file for --export, under the Desktop (a dot-folder works: it goes through a Desktop temp file); its extension must match the preset"
   --width,,with --export: output width in px (height follows)
   --close,,"after an ok run, close the document (it must be clean: use --save, or save in the script)"
+  --settle,,"wait this many milliseconds before and after each document close (default 500, 0 = off, up to 60000; AFFINITY_AXI_SETTLE_MS changes the default); works around an Affinity crash in close"
+  --relaunch,,"when Affinity quits or crashes during this command: start it again, wait for its MCP server (up to 120 s) and continue; macOS and Windows"
   --url,,Affinity MCP URL (AFFINITY_MCP_URL wins; default http://[::1]:6767)
   --help,,show this help
 examples[3]:

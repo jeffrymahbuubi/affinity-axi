@@ -5,12 +5,13 @@ import type { Parsed } from "../src/cli/args.js";
 import type { FlagSpec } from "../src/cli/spec.js";
 import { make } from "../src/commands/batch.js";
 import { quitHelps, quitLine, resolveFrom, resumeCommand } from "../src/commands/batch-resume.js";
+import { runCommand } from "./fake-mcp/client.js";
 
 const specFlags: FlagSpec[] = make(async () => { throw new Error("no connect"); }).spec.flags;
 const parsedWith = (flags: Parsed["flags"]): Parsed => ({
   positionals: ["t.js"],
   // parseArgs puts the spec defaults into the flags
-  flags: { timeout: "60000", settle: "0", ...flags },
+  flags: { timeout: "60000", ...flags },
   help: false,
 });
 const cmd = (flags: Parsed["flags"], key = "b", template = "t.js"): string => resumeCommand(template, specFlags, parsedWith(flags), key);
@@ -18,6 +19,9 @@ const cmd = (flags: Parsed["flags"], key = "b", template = "t.js"): string => re
 describe("resumeCommand", () => {
   it("drops defaults and adds --from last", () => {
     expect(cmd({ data: "d.json", key: "slug" })).toBe("affinity-axi batch t.js --data d.json --key slug --from b");
+  });
+  it("keeps a typed --settle 0: --settle has no spec default", () => {
+    expect(cmd({ data: "d.json", "save-dir": "af", settle: "0" })).toBe("affinity-axi batch t.js --data d.json --save-dir af --settle 0 --from b");
   });
   it("keeps a changed --timeout and --settle", () => {
     expect(cmd({ data: "d.json", timeout: "90000", settle: "500" })).toBe("affinity-axi batch t.js --data d.json --settle 500 --timeout 90000 --from b");
@@ -37,6 +41,14 @@ describe("resumeCommand", () => {
   });
   it("leaves out a false boolean", () => {
     expect(cmd({ data: "d.json", force: false })).not.toContain("--force");
+  });
+});
+
+describe("batch flags", () => {
+  it("--relaunch is not a batch flag: exit 2 (resume with --from instead)", async () => {
+    const r = await runCommand(make(async () => { throw new Error("no connect"); }), ["t.js", "--data", "d.json", "--save-dir", "af", "--relaunch"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("unknown flag --relaunch for 'batch'");
   });
 });
 

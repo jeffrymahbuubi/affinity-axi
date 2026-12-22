@@ -1,5 +1,5 @@
 // `batch`: the row type, the run context and the pieces of one record that do not need the whole command:
-// note helpers, left-open bookkeeping, the out-dir cleanup, provenance and the skip rule.
+// note helpers, left-open bookkeeping, the out-dir cleanup, provenance, the skip rule, the settle wait and the help lines.
 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -12,10 +12,12 @@ import { shown } from "../affinity/paths.js";
 import { dropStaged, landDir, stagedDirFor, stagingReason, sweepStaged } from "../affinity/stage.js";
 import type { AffinityClient, AiHit, ConnectFn } from "../mcp/types.js";
 import type { RecordTimer, StepTimer } from "./timing.js";
+import { quitHelps, type QuitAt, type Sleep } from "./batch-resume.js";
 import { FatalRecord } from "./fill-parts.js";
 import { leftOpenNotes, leftOpenReport, leftOpenStatusLine, listLeftOpen } from "./left-open.js";
 import type { DocListing } from "./run.js";
 
+const BIN = "affinity-axi";
 const NOTE_LIMIT = 200;
 
 /** Above this many records, a batch without --save-dir needs --keep-open (each record's document stays open). */
@@ -106,9 +108,16 @@ export interface Ctx {
   recovery?: string; // the status line of a recovery that did not finish (not "done")
   recoveryHelps?: string[]; // the help lines that go with it
   quit?: boolean; // the recovery found Affinity gone (nothing accepts connections): no left-open report, a resume line instead
-  settleMs: number; // --settle: wait after each document close before the next record
-  settleDue: boolean; // a document was just closed and the wait has not happened yet
+  settleMs: number; // --settle: wait before and after each document close
+  sleep: Sleep;
   settled: number; // waits made
+}
+
+/** The --settle wait next to a document close, timed as step `settle`. */
+export async function settle(c: Ctx, t: RecordTimer): Promise<void> {
+  if (c.settleMs <= 0) return;
+  await t.run("settle", () => c.sleep(c.settleMs));
+  c.settled++;
 }
 
 const RASTER_EXT = /\.(png|jpe?g|webp)$/i;
@@ -264,4 +273,43 @@ export function closeStage(c: Ctx): string[] {
     out.push(`leftover: ${names} (${why})`);
   }
   return out;
+}
+
+export interface HelpInput {
+  file: string;
+  dataFile: string;
+  keyField: string | undefined;
+  saveDir: string | undefined;
+  rawSave: string; // --save-dir as typed
+  rows: Row[];
+  quit: { at: QuitAt; resume: string } | undefined;
+  open: string[]; // UUIDs of left-open documents
+  leftClean: ReadonlySet<string>;
+  recoveryHelps: string[] | undefined;
+  refused: Ctx["refused"];
+}
+
+/** The lines of the help block after a batch. */
+export function batchHelps(h: HelpInput): string[] {
+  const { file, dataFile, keyField, saveDir, rows, quit, open, leftClean, refused } = h;
+  const helps: string[] = quit ? quitHelps(quit.at, quit.resume) : [];
+  if (!quit && rows.some((r) => r.status === "skipped" && r.note.startsWith("not run:"))) helps.push(`${BIN} batch ${shown(file)} --data ${shown(dataFile)} --continue-on-error   # process the records after a failure`);
+  const firstDoc = rows.find((r) => r.status === "ok" && r.doc);
+  if (firstDoc && saveDir === undefined && !quit) helps.push(`${BIN} render ${firstDoc.doc}`, `${BIN} doc save ${firstDoc.doc} <path-under-Desktop>.af   # documents stay open; use --save-dir to save and close them`);
+  if (firstDoc && saveDir !== undefined && !quit) helps.push(`${BIN}   # home view: confirm no documents are left open`);
+  for (const uuid of open.slice(0, 3)) {
+    const id = uuid.slice(0, 8).toUpperCase();
+    if (leftClean.has(uuid)) helps.push(`${BIN} doc close ${id}   # left open by a failed record; it has no unsaved changes`);
+    else helps.push(`${BIN} doc save ${id} <path-under-Desktop>.af   # left open with unsaved changes`, `${BIN} doc close ${id}   # after the save, or close it in Affinity with Don't Save`);
+  }
+  if (open.length > 3) helps.push(`${BIN}   # home view: lists the other ${open.length - 3} left-open documents`);
+  helps.push(...(h.recoveryHelps ?? []));
+  if (refused.length > 0) {
+    const names = refused.slice(0, 5).map((r) => `${r.key}.af`).join(", ") + (refused.length > 5 ? ", ..." : "");
+    helps.push(
+      `${BIN} batch ${shown(file)} --data ${shown(dataFile)}${keyField ? ` --key ${keyField}` : ""} --save-dir ${shown(h.rawSave)} --force   # replace the ${refused.length} refused .af: ${names}`,
+      `${BIN} doc open ${shown(refused[0]!.path)}   # work on the existing file instead`,
+    );
+  }
+  return helps;
 }

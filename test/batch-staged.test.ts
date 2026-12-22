@@ -191,7 +191,9 @@ describe("batch --out-dir in a dot-folder", () => {
   it(".af files the template wrote are not moved and are named", async () => {
     stubTemplate([], (args) => writeFileSync(`${String(args["outBase"])}.af`, "af"));
     const r = await runCommand(make(fakeConnect()), [write("t.js", TEMPLATE), "--data", data(["a"]), "--key", "slug", "--out-dir", out]);
-    expect(r.stdout).toMatch(/1 \.af left in .*affinity-axi-stage-[0-9a-f]{6}: a saved document stays bound to its path, use --save-dir/);
+    // The row note is cut at 200 characters, so with a long temp path only its start is sure; the leftover: line names the stage folder.
+    expect(r.stdout).toMatch(/[,"]1 \.af left in /);
+    expect(r.stdout).toMatch(/leftover: .*affinity-axi-stage-[0-9a-f]{6} \(/);
     expect(existsSync(join(out, "a.af"))).toBe(false);
     expect(existsSync(join(out, "a.png"))).toBe(true);
     const dirs = stageDirs(desktop);

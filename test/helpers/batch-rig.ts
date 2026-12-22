@@ -49,6 +49,8 @@ export interface Rig {
   failKeys: Set<string>;
   /** Template calls so far, as the keys they were given. */
   ran(): string[];
+  /** What a close answers; a test may change it. */
+  closeStatus: string;
   /** The full save / export flags of a batch. */
   full(): string[];
   close(): Promise<void>;
@@ -81,7 +83,7 @@ export async function openRig(prefix: string): Promise<Rig> {
     writeFileSync(path, "af");
     return JSON.stringify({ status: "saved", uuid: "x", path, dirty: false });
   });
-  server.onScript("affinity-axi:doc-close", JSON.stringify({ status: "closed", uuid: "x" }));
+  server.onScript("affinity-axi:doc-close", () => JSON.stringify({ status: rig.closeStatus, uuid: "x" }));
   server.onScript("affinity-axi:export", (script) => {
     const path = quoted(script, "outPath");
     writeFileSync(path, png(100, 50));
@@ -89,6 +91,7 @@ export async function openRig(prefix: string): Promise<Rig> {
   });
   const rig: Rig = {
     server,
+    closeStatus: "closed",
     failKeys,
     work,
     desktop,

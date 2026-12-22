@@ -13,7 +13,7 @@
 // in a `leftOpen:` line after the summary. Row notes join with "; ".
 //
 // Affinity gone after a fatal record (the reconnect is refused: nothing listens): the row, the skipped rows, a
-// `quit:` line and a resume command (--from <key>) replace the left-open report. --settle waits after each close.
+// `quit:` line and a resume command (--from <key>) replace the left-open report. --settle waits before and after each close.
 
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -37,12 +37,13 @@ import { DOC_CLOSE, DOC_SAVE } from "./doc.js";
 import { callJson, listDocs, logRun, replayFlags, runDocuments } from "./run.js";
 import { BATCH_RESERVED, deriveKeys, keyRenames, loadRecords, reservedFields, type DataRecord } from "./batch-data.js";
 import { FatalRecord } from "./fill-parts.js";
-import { isStreamLost, parseSettle, quitHelps, quitLine, quitNote, quitSkipNote, realSleep, resolveFrom, resumeCommand, type QuitAt, type Sleep } from "./batch-resume.js";
+import { isStreamLost, quitLine, quitNote, quitSkipNote, realSleep, resolveFrom, resumeCommand, type QuitAt, type Sleep } from "./batch-resume.js";
 import { checkExportTarget, exportTo, reportedUuid, requirePreset } from "./finish.js";
 import { recordExports, type ExportCtx } from "./fill-export.js";
 import { extFor } from "../affinity/fill-script.js";
+import { SETTLE_FLAG, settleMs } from "./close-guard.js";
 import {
-  cleanOutDir, closeStage, exportPath, filesExist, handleStrays, joinNotes, KEEP_OPEN_LIMIT, landRecord, logGenerative, oneLine, openStage, ownIfNew, recoverRecord, ROW_FIELDS, strayDocs,
+  batchHelps, cleanOutDir, closeStage, exportPath, filesExist, handleStrays, joinNotes, KEEP_OPEN_LIMIT, landRecord, logGenerative, oneLine, openStage, ownIfNew, recoverRecord, ROW_FIELDS, settle, strayDocs,
   type Cleaned, type Ctx, type Row,
 } from "./batch-parts.js";
 
@@ -220,13 +221,14 @@ async function runOne(c: Ctx, rec: DataRecord, key: string, index: number): Prom
     ownIfNew(c, uuid);
     return row("ok", uuid, joinNotes(notes));
   }
+  await settle(c, t);
   const closed = await t.run("close", () => docScript<{ status: string }>(c, DOC_CLOSE(docId), "closing the document"));
   if (closed.status === "still-open") throw new FatalRecord(`document ${uuid} is still open after close; check Affinity for a dialog`);
   if (closed.status !== "closed") {
     ownIfNew(c, uuid);
     return row("failed", uuid, joinNotes([`saved ${shown(afPath)} but not closed (${closed.status})`, ...notes]));
   }
-  if (c.settleMs > 0) c.settleDue = true;
+  await settle(c, t);
   notes.unshift(`saved ${shown(afPath)}, closed`);
   return row("ok", uuid, joinNotes(notes));
 }
@@ -258,7 +260,7 @@ export function make(connect: ConnectFn, deps: { sleep?: Sleep } = {}): CommandM
         { name: "on-exists", type: "string", values: ["error", "skip", "overwrite"], description: "when a record's files exist: error (default: a .af affinity-axi did not save, or that was edited since, fails the record), skip (do not run the record when its .af and export exist), overwrite (same as --force)" },
         { name: "limit", type: "string", description: "process only the first N records" },
         { name: "from", type: "string", description: "begin at the record with this key (as printed in the rows); earlier records are listed as skipped; the resume line after an Affinity crash uses it" },
-        { name: "settle", type: "string", default: "0", description: "wait this many milliseconds after each document close before the next record (0 to 60000; a workaround to try when Affinity crashes between records, not a fix)" },
+        SETTLE_FLAG,
         FORCE_FLAG,
         { name: "continue-on-error", type: "boolean", description: "keep going after a failed record (default: stop at the first failure)" },
         TIMING_FLAG,
@@ -319,7 +321,7 @@ export function make(connect: ConnectFn, deps: { sleep?: Sleep } = {}): CommandM
       const brand = brandPath ? loadBrand(brandPath) : undefined;
       const credit = creditFor(parsed, brand?.kit);
       const keyField = typeof parsed.flags["key"] === "string" ? parsed.flags["key"] : undefined;
-      const settleMs = parseSettle(parsed, typeof parsed.flags["save-dir"] === "string");
+      const waitMs = settleMs(parsed, { closes: typeof parsed.flags["save-dir"] === "string", needs: "--save-dir", why: "only --save-dir closes each document; without it there is nothing to wait for" });
 
       const all = loadRecords(dataFile);
       const records = limit === undefined ? all : all.slice(0, limit);
@@ -383,7 +385,7 @@ export function make(connect: ConnectFn, deps: { sleep?: Sleep } = {}): CommandM
         const force = parsed.flags["force"] === true || onExistsFlag === "overwrite";
         const ctx: Ctx = {
           client, flags: [...replayFlags(parsed), ...(force ? ["--force"] : [])], force, source, hits, file, helpers: parsed.flags["with-helpers"] === true, timeoutMs, outDir, desktop, workDir: outDir, saveDir, brand, refused, credit, cleaned, known, leftOpen, leftClean,
-          preexisting: new Set(known), skipExisting: onExistsFlag === "skip", exported: 0, okDocs: new Set(), timing, timer: NO_TIMER, settleMs, settleDue: false, settled: 0,
+          preexisting: new Set(known), skipExisting: onExistsFlag === "skip", exported: 0, okDocs: new Set(), timing, timer: NO_TIMER, settleMs: waitMs, sleep, settled: 0,
           exportTo: exportPreset === undefined ? undefined : { preset: exportPreset, ext: exportExt!, width },
         };
         counts = ctx;
@@ -412,11 +414,6 @@ export function make(connect: ConnectFn, deps: { sleep?: Sleep } = {}): CommandM
             continue;
           }
           let r: Row;
-          if (ctx.settleDue) {
-            ctx.settleDue = false;
-            await sleep(settleMs);
-            ctx.settled++;
-          }
           try {
             r = await runOne(ctx, records[i]!, key, i);
           } catch (err) {
@@ -443,7 +440,7 @@ export function make(connect: ConnectFn, deps: { sleep?: Sleep } = {}): CommandM
       if (outDir !== undefined) out.push(`cleaned: ${cleaned.n}`);
       if (exportPreset !== undefined) out.push(`exported: ${counts.exported}`);
       if (fromAt > 0) out.push(`from: ${keys[fromAt]} (record ${fromAt + 1} of ${records.length}; ${fromAt} earlier records skipped)`);
-      if (settleMs > 0) out.push(`settle: ${settleMs} ms after each close (${counts.settled} waits)`);
+      if (counts.settled > 0) out.push(`settle: ${waitMs} ms before and after each close (${counts.settled} waits)`);
       out.push(...stageLines);
       if (saveDir === undefined && !quitAt) {
         const stillOpen = counts.okDocs.size;
@@ -464,25 +461,10 @@ export function make(connect: ConnectFn, deps: { sleep?: Sleep } = {}): CommandM
       }
       const renamed = keyRenames(records, keyField, keys);
       if (renamed.length > 0) out.push(emitList("renamed", renamed.slice(0, 10), ["value", "key"], { total: renamed.length }));
-      const helps: string[] = quitAt ? quitHelps(quitAt, resumeCommand(file, mod.spec.flags, parsed, quitAt.key)) : [];
-      if (!quitAt && rows.some((r) => r.status === "skipped" && r.note.startsWith("not run:"))) helps.push(`${BIN} batch ${shown(file)} --data ${shown(dataFile)} --continue-on-error   # process the records after a failure`);
-      const firstDoc = rows.find((r) => r.status === "ok" && r.doc);
-      if (firstDoc && saveDir === undefined && !quitAt) helps.push(`${BIN} render ${firstDoc.doc}`, `${BIN} doc save ${firstDoc.doc} <path-under-Desktop>.af   # documents stay open; use --save-dir to save and close them`);
-      if (firstDoc && saveDir !== undefined && !quitAt) helps.push(`${BIN}   # home view: confirm no documents are left open`);
-      for (const uuid of open.slice(0, 3)) {
-        const id = uuid.slice(0, 8).toUpperCase();
-        if (leftClean.has(uuid)) helps.push(`${BIN} doc close ${id}   # left open by a failed record; it has no unsaved changes`);
-        else helps.push(`${BIN} doc save ${id} <path-under-Desktop>.af   # left open with unsaved changes`, `${BIN} doc close ${id}   # after the save, or close it in Affinity with Don't Save`);
-      }
-      if (open.length > 3) helps.push(`${BIN}   # home view: lists the other ${open.length - 3} left-open documents`);
-      helps.push(...(counts.recoveryHelps ?? []));
-      if (refused.length > 0) {
-        const names = refused.slice(0, 5).map((r) => `${r.key}.af`).join(", ") + (refused.length > 5 ? ", ..." : "");
-        helps.push(
-          `${BIN} batch ${shown(file)} --data ${shown(dataFile)}${keyField ? ` --key ${keyField}` : ""} --save-dir ${shown(String(rawSave))} --force   # replace the ${refused.length} refused .af: ${names}`,
-          `${BIN} doc open ${shown(refused[0]!.path)}   # work on the existing file instead`,
-        );
-      }
+      const helps = batchHelps({
+        file, dataFile, keyField, saveDir, rawSave: String(rawSave), rows, open, leftClean, refused, recoveryHelps: counts.recoveryHelps,
+        quit: quitAt ? { at: quitAt, resume: resumeCommand(file, mod.spec.flags, parsed, quitAt.key) } : undefined,
+      });
       if (helps.length > 0) out.push(helpBlock(helps));
       print(out.join("\n"));
       return failed > 0 ? 1 : 0;

@@ -1,5 +1,5 @@
-// `batch`: the pieces of --from, --settle and the quit message that need no run context:
-// the --from resolver, the --settle parser and wait, the resume command and the quit texts.
+// `batch`: the pieces of --from and the quit message that need no run context:
+// the --from resolver, the sleep used by --settle, the resume command and the quit texts.
 
 import type { FlagSpec } from "../cli/spec.js";
 import type { Parsed } from "../cli/args.js";
@@ -9,7 +9,6 @@ import { TransportError } from "../mcp/client.js";
 import { sanitizeKey } from "./batch-data.js";
 
 const BIN = "affinity-axi";
-export const SETTLE_MAX_MS = 60000;
 export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -26,18 +25,6 @@ export function resolveFrom(raw: string, keys: readonly string[], limit: number 
     `--from '${raw}' matches no record key`,
     `${keys.length} records${after}, keys from '${keys[0] ?? ""}' to '${keys[keys.length - 1] ?? ""}': use a key as printed in the batch rows`,
   );
-}
-
-/** --settle in milliseconds (0 when not given); validated before any connection. */
-export function parseSettle(parsed: Parsed, hasSaveDir: boolean): number {
-  const raw = parsed.flags["settle"];
-  const text = typeof raw === "string" ? raw : "0";
-  if (!/^\d+$/.test(text) || Number(text) > SETTLE_MAX_MS) {
-    throw new UsageError(`invalid --settle '${text}'`, "use whole milliseconds from 0 to 60000, e.g. --settle 500");
-  }
-  const ms = Number(text);
-  if (ms > 0 && !hasSaveDir) throw new UsageError("--settle needs --save-dir", "only --save-dir closes each document; without it there is nothing to wait for");
-  return ms;
 }
 
 const SAFE = /^[A-Za-z0-9_@%+=:,./~-]+$/;

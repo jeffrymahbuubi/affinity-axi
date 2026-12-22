@@ -5,6 +5,7 @@
 // Affinity. So `doc close` refuses dirty documents (before any close call, and
 // again inside the script, right before close()), and `doc save` is the
 // verified way to make a document clean (saveAs leaves isDirty false).
+// `doc close` itself (the --settle wait, the quit report, --relaunch) is in doc-close.ts.
 
 import { mkdirSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -24,6 +25,7 @@ import { freshness, recordSave } from "../affinity/manifest.js";
 import { FORCE_FLAG, checkOverwrite } from "../affinity/overwrite.js";
 import { briefFlags, briefLine, isBrief } from "./brief.js";
 import { runClose } from "./doc-close.js";
+import { RELAUNCH_FLAG, SETTLE_FLAG, type CloseDeps } from "./close-guard.js";
 import { markOwned } from "../affinity/owned.js";
 import { requireUnderDesktop, requireVisible, shown, userPath } from "../affinity/paths.js";
 
@@ -300,7 +302,7 @@ function makeSave(connect: ConnectFn): CommandModule {
   };
 }
 
-function makeClose(connect: ConnectFn): CommandModule {
+function makeClose(connect: ConnectFn, deps: CloseDeps): CommandModule {
   return {
     spec: {
       name: "doc close",
@@ -313,6 +315,8 @@ function makeClose(connect: ConnectFn): CommandModule {
           type: "boolean",
           description: "close every open document affinity-axi created from this folder that has no unsaved changes; unsaved ones are kept and listed",
         },
+        SETTLE_FLAG,
+        RELAUNCH_FLAG,
         URL_FLAG,
         ...briefFlags("accepted for loops; the output is already the one closed: line"),
       ],
@@ -326,10 +330,10 @@ function makeClose(connect: ConnectFn): CommandModule {
       ],
       examples: ["affinity-axi doc close 70E876CB", "affinity-axi doc close --mine"],
     },
-    run: (parsed: Parsed): Promise<number> => runClose(parsed, connect),
+    run: (parsed: Parsed): Promise<number> => runClose(parsed, connect, deps),
   };
 }
 
-export function make(connect: ConnectFn): Record<"doc new" | "doc save" | "doc close", CommandModule> {
-  return { "doc new": makeNew(connect), "doc save": makeSave(connect), "doc close": makeClose(connect) };
+export function make(connect: ConnectFn, deps: CloseDeps = {}): Record<"doc new" | "doc save" | "doc close", CommandModule> {
+  return { "doc new": makeNew(connect), "doc save": makeSave(connect), "doc close": makeClose(connect, deps) };
 }

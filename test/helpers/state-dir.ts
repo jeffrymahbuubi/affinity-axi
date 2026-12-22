@@ -7,6 +7,8 @@ const KEY = "AFFINITY_AXI_HOME";
 const fresh = (): string => mkdtempSync(join(tmpdir(), "axi-state-"));
 const fileDir = fresh(); // covers beforeAll hooks and module-level code of the test file
 process.env[KEY] = fileDir;
+// Closes in tests do not wait unless a test passes --settle or deletes the variable.
+process.env["AFFINITY_AXI_SETTLE_MS"] = "0";
 let dir = fileDir;
 beforeEach(() => {
   dir = fresh();
