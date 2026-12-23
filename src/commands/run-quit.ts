@@ -7,7 +7,7 @@ import { shown } from "../affinity/paths.js";
 import type { ConnectFn } from "../mcp/types.js";
 import { helpBlock } from "../output/suggest.js";
 import { print } from "../output/toon.js";
-import { HOME_AFTER_QUIT, closeQuitLine } from "./close-guard.js";
+import { HOME_AFTER_QUIT, closeQuitLine, relaunchHelp } from "./close-guard.js";
 import type { Interrupted } from "./run-finish.js";
 import { fontHint } from "./run-parts.js";
 
@@ -79,6 +79,8 @@ export async function quitReport(q: Quit, run: QuitRun): Promise<number | "rerun
   // A restart heals a quit in the close step: the files exist and the document is gone.
   const healed = restarted && i.step === "close";
   const helps = healed ? [...(i.saved !== undefined ? [`${BIN} doc open ${i.saved}`] : []), ...i.fontHelps, ...fontHint(q.text)] : quitHelps(q);
+  const tip = healed ? undefined : relaunchHelp("run", run.wanted);
+  if (tip !== undefined) helps.push(tip);
   const left = healed ? "closed: true (gone with Affinity)" : leftLine(i, run.generative);
   print([doneLine(i), left, ...(helps.length > 0 ? [helpBlock([...new Set(helps)])] : [])].join("\n"));
   return healed && !i.lintFailed ? 0 : 1;

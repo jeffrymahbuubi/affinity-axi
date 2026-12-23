@@ -28,6 +28,19 @@ export const RELAUNCH_FLAG: FlagSpec = {
 
 export interface CloseDeps { sleep?: Sleep; relaunch?: RelaunchDeps }
 
+export type RelaunchCommand = "run" | "doc close" | "doc close --mine";
+const RELAUNCH_USAGE: Record<RelaunchCommand, string> = {
+  run: "run <file.js>",
+  "doc close": "doc close <doc>",
+  "doc close --mine": "doc close --mine",
+};
+
+/** Help line for a quit report; undefined when --relaunch was given or the platform has none. */
+export function relaunchHelp(command: RelaunchCommand, given: boolean, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (given || !supportsRelaunch(platform)) return undefined;
+  return `affinity-axi ${RELAUNCH_USAGE[command]} --relaunch   # next time: starts Affinity again after a quit or crash and continues`;
+}
+
 const inRange = (text: string): boolean => /^\d+$/.test(text) && Number(text) <= SETTLE_LIMIT_MS;
 
 /** The wait in ms. `closes` false: 0, and a --settle above 0 is a usage error naming `needs`. */

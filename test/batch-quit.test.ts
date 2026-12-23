@@ -27,6 +27,7 @@ async function quitRun(at: DropAt, extra: string[], data = ABC, reconnect: "clos
   // nth: records a and b each make one call of every step, so b's is the 2nd
   const d = dropConnect({ at, nth: 2, error, reconnect });
   const r = await runCommand(make(d.connect), rig.args(extra, data));
+  expect(r.stdout).not.toContain("--relaunch");
   return { r, d };
 }
 

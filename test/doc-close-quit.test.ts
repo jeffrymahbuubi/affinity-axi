@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { make } from "../src/commands/doc.js";
+import { HOME_AFTER_QUIT, relaunchHelp, type RelaunchCommand } from "../src/commands/close-guard.js";
+import { helpBlock } from "../src/output/suggest.js";
 import { markOwned, ownedPath, readOwned } from "../src/affinity/owned.js";
 import { TransportError } from "../src/mcp/client.js";
 import { ConnectError, type ConnectFn, type DocInfo } from "../src/mcp/types.js";
@@ -17,6 +19,12 @@ const U = (n: number): string => `0000000${n}-0000-4000-8000-000000000000`;
 const id8 = (n: number): string => U(n).slice(0, 8);
 const doc = (n: number, dirty = false): DocInfo => ({ uuid: U(n), title: `<Untitled ${n}>`, dirty, units: "Pixel", path: "" });
 const LOST = "Affinity closed the MCP stream (aborted)";
+/** The help block that ends an unhealed quit report without --relaunch. */
+const helpEnd = (command: RelaunchCommand): string => {
+  const tip = relaunchHelp(command, false);
+  return `${helpBlock([HOME_AFTER_QUIT, ...(tip !== undefined ? [tip] : [])])}\n`;
+};
+const NAMES_FLAG = "--relaunch   #";
 
 let server: FakeServer;
 let root: string;
@@ -104,6 +112,7 @@ describe("doc close --mine when Affinity quits", () => {
     expect(res.stdout).toContain(`quit: Affinity quit or crashed while closing document ${id8(2)} (${LOST})`);
     expect(res.stdout).toContain("others: 1");
     expect(res.stdout).toContain("after restarting Affinity");
+    expect(res.stdout.endsWith(helpEnd("doc close --mine"))).toBe(true);
     expect(ledger()).toBe(before);
   });
 
@@ -185,6 +194,7 @@ describe("doc close --mine when Affinity quits", () => {
     expect(res.code).toBe(1);
     expect(relaunch.launches()).toBe(1);
     expect(res.stdout).toContain("relaunch: not repeated (1 per command)");
+    expect(res.stdout).not.toContain(NAMES_FLAG);
     expect(ledger()).toBe(before);
   });
 
@@ -194,6 +204,7 @@ describe("doc close --mine when Affinity quits", () => {
     const res = await close(rig([1], "closed"), ["--mine", "--relaunch"], failingRelaunch("no app"));
     expect(res.code).toBe(1);
     expect(res.stdout).toContain("relaunch: failed: no app");
+    expect(res.stdout).not.toContain(NAMES_FLAG);
     expect(res.stdout).toContain(`${id8(1)},gone with Affinity`);
     expect(ledger()).toBe(before);
   });
@@ -213,6 +224,7 @@ describe("doc close <doc> when Affinity quits", () => {
     expect(res.stdout).toContain(done);
     expect(res.stdout).toContain("after restarting Affinity");
     expect(res.stdout).not.toContain("error:");
+    expect(res.stdout.endsWith(helpEnd("doc close"))).toBe(true);
   });
 
   it("keeps the thrown error when Affinity still answers", async () => {
@@ -220,6 +232,7 @@ describe("doc close <doc> when Affinity quits", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toContain(LOST);
     expect(res.stdout).not.toContain("quit:");
+    expect(res.stdout).not.toContain(NAMES_FLAG);
   });
 
   it("--relaunch: closed (gone with Affinity), exit 0, the ledger pruned", async () => {
@@ -250,10 +263,12 @@ describe("doc close <doc> when Affinity quits", () => {
     expect(a.code).toBe(1);
     expect(a.stdout).toContain("relaunch: failed: no app");
     expect(a.stdout).toContain(done);
+    expect(a.stdout).not.toContain(NAMES_FLAG);
     const r = rig([1, 2], "closed");
     const b = await close(r, [id8(1), "--relaunch"], fakeRelaunch(r.revive));
     expect(b.code).toBe(1);
     expect(b.stdout).toContain("relaunch: not repeated (1 per command)");
     expect(b.stdout).toContain(done);
+    expect(b.stdout).not.toContain(NAMES_FLAG);
   });
 });

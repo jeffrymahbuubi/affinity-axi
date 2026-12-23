@@ -12,9 +12,12 @@
 // Vector first: BitmapFill has no repeat mode, so a pattern is real nodes.
 // Geometry: cell (i, j) is column i, row j. Its top-left is x + i * tile.w and
 // y + j * tile.h; with offset 'half' every odd row is shifted LEFT by tile.w / 2
-// (the grid has one extra column and row, so the box stays covered). Cells are
-// moved into the frame with DocumentCommand.createMoveNodes (NodeMoveType.Inside,
-// the route axiClone verified for artboards; the tile probe checks it for a frame).
+// (the grid has one extra column and row, so the box stays covered). All cells
+// are moved into the frame with one DocumentCommand.createMoveNodes over a
+// Selection of them (NodeMoveType.Inside, the route axiClone verified for
+// artboards; the tile probe checks it for a frame). Names are set the same way,
+// with one compound command of createSetDescription for all cells, because
+// writing userDescription node by node is slow on many nodes.
 // Transforms compose right to left, so a rotation about the cell centre is
 // T(c).multiply(R).multiply(S).multiply(T(-c)).
 //
@@ -28,7 +31,7 @@ export const PATTERN_INDEX: readonly HelperInfo[] = [
     name: "axiPattern",
     signature: "axiPattern(doc, {x,y,w,h,tile,draw,motif,offset,rotate,scale,clip,fill,name})",
     summary:
-      "fill the box x,y,w,h with a grid of tile.w x tile.h cells (one extra column and row; at most 400 cells). Give exactly one of draw(doc, cell) (called once per cell with {x,y,w,h,i,j}, i = column, j = row; it returns the node or array of nodes it made, else the selected node is taken) or motif (a node, name or ref, or an array of them, sitting inside the tile whose top-left is x,y: it is cell 0,0 and is copied to the rest). offset 'half' shifts odd rows left by half a tile (brick or half-drop); rotate is degrees per cell, or {deg, alternate:true} to flip the sign on odd cells; scale multiplies each cell about its centre. clip (default true) puts every cell inside a picture-frame rectangle of the box, filled with fill when given, so motifs crossing the edge are cut cleanly; clip:false leaves the cells loose. Names <name>-frame, <name>-cell-<i>-<j> (and -<k> when a cell holds several nodes). Returns {nodes:{frame,cells},cols,rows,count}; leaves the frame selected",
+      "fill the box x,y,w,h with a grid of tile.w x tile.h cells (one extra column and row; at most 400 cells). Give exactly one of draw(doc, cell) (called once per cell with {x,y,w,h,i,j}, i = column, j = row; it returns the node or array of nodes it made, else the selected node is taken) or motif (a node, name or ref, or an array of them, sitting inside the tile whose top-left is x,y: it is cell 0,0 and is copied to the rest). offset 'half' shifts odd rows left by half a tile (brick or half-drop); rotate is degrees per cell, or {deg, alternate:true} to flip the sign on odd cells; scale multiplies each cell about its centre. clip (default true) puts every cell inside a picture-frame rectangle of the box, filled with fill when given, so motifs crossing the edge are cut cleanly; clip:false leaves the cells loose. Names <name>-frame, <name>-cell-<i>-<j> (and -<k> when a cell holds several nodes). Returns {nodes:{frame,cells},cols,rows,count}; leaves the frame selected; clipping and naming take one command each, so the time is the drawing",
   },
   {
     name: "axiPatternSeam",
@@ -136,18 +139,29 @@ function axiPattern(doc, o) {
   const same = function (a, b) { return a === b || (typeof a.isSameNode === 'function' && a.isSameNode(b)); };
   const cells = [];
   groups.forEach(function (g) {
-    g.nodes.forEach(function (n, idx) {
-      if (frame) {
-        const { DocumentCommand, NodeMoveType, NodeChildType } = require('/commands.js');
-        doc.executeCommand(DocumentCommand.createMoveNodes(n.selfSelection, frame, NodeMoveType.Inside, NodeChildType.Main));
-        if (!Array.from(frame.children).some(function (c) { return same(c, n); })) {
-          throw new Error('axiPattern: cannot move a cell into the frame on this Affinity build; pass clip:false');
-        }
-      }
-      if (o.name) { n.userDescription = o.name + '-cell-' + g.i + '-' + g.j + (g.nodes.length > 1 ? '-' + idx : ''); }
-      cells.push(n);
-    });
+    g.nodes.forEach(function (n) { cells.push(n); });
   });
+  if (frame && cells.length > 0) {
+    const { DocumentCommand, NodeMoveType, NodeChildType } = require('/commands.js');
+    const { Selection } = require('/selections.js');
+    doc.executeCommand(DocumentCommand.createMoveNodes(Selection.create(doc, cells), frame, NodeMoveType.Inside, NodeChildType.Main));
+    const kids = Array.from(frame.children);
+    const moved = function (n) { return kids.some(function (c) { return same(c, n); }); };
+    if (!cells.every(moved)) {
+      throw new Error('axiPattern: cannot move a cell into the frame on this Affinity build; pass clip:false');
+    }
+  }
+  if (o.name && cells.length > 0) {
+    const { DocumentCommand, createCompoundCommand } = require('/commands.js');
+    const names = [];
+    groups.forEach(function (g) {
+      g.nodes.forEach(function (n, idx) {
+        const label = o.name + '-cell-' + g.i + '-' + g.j + (g.nodes.length > 1 ? '-' + idx : '');
+        names.push(DocumentCommand.createSetDescription(n.selfSelection, label));
+      });
+    });
+    doc.executeCommand(createCompoundCommand(names));
+  }
   if (frame) { doc.selection = frame; }
   return { nodes: { frame: frame, cells: cells }, cols: cols, rows: rows, count: cols * rows };
 }

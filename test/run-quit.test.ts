@@ -4,6 +4,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { make } from "../src/commands/run.js";
+import { relaunchHelp } from "../src/commands/close-guard.js";
 import { leftOpenReport } from "../src/commands/left-open.js";
 import { shown } from "../src/affinity/paths.js";
 import { readOwned } from "../src/affinity/owned.js";
@@ -18,6 +19,8 @@ import { fakeConnect, runCommand } from "./fake-mcp/client.js";
 const DOC = { uuid: uuidFor(1), title: "Untitled", dirty: true, units: "px", path: "" };
 const LOST = "Affinity closed the MCP stream (aborted)";
 const HOME = "affinity-axi   # home view, after restarting Affinity: check that it answers again";
+/** The last help line of a run without --relaunch; none on a platform without it. */
+const TIP = [relaunchHelp("run", false)].filter((t): t is string => t !== undefined);
 
 let rig: Rig;
 beforeEach(async () => {
@@ -69,7 +72,7 @@ describe("run when Affinity quits", () => {
         `quit: Affinity quit or crashed while closing the document (${LOST})`,
         `done: saved ${shown(af())}; exported ${shown(pic())}`,
         "closed: false (the document is gone with Affinity; nothing to redo)",
-        helpBlock([HOME, `affinity-axi doc open ${shown(af())}`]),
+        helpBlock([HOME, `affinity-axi doc open ${shown(af())}`, ...TIP]),
       ].join("\n"),
     );
     expect(r.stdout).not.toContain("recovery:");
@@ -86,6 +89,14 @@ describe("run when Affinity quits", () => {
     expect(r.stdout).toContain("todo: the export was not done; the script and the save are not run again");
     expect(r.stdout).toContain(`affinity-axi doc open ${shown(af())}`);
     expect(r.stdout).toContain(`affinity-axi export <doc> "PNG" ${shown(pic())}   # with the uuid doc open prints; then doc close <doc>`);
+    expect(r.stdout).toContain(
+      helpBlock([
+        HOME,
+        `affinity-axi doc open ${shown(af())}`,
+        `affinity-axi export <doc> "PNG" ${shown(pic())}   # with the uuid doc open prints; then doc close <doc>`,
+        ...TIP,
+      ]),
+    );
     expect(sent("affinity-axi:doc-close")).toBe(0);
   });
 
@@ -94,7 +105,7 @@ describe("run when Affinity quits", () => {
     expect(r.code).toBe(1);
     expect(r.stdout).toContain(`quit: Affinity quit or crashed during the save step (${LOST})`);
     expect(r.stdout).toContain("done: nothing was saved or exported\ntodo: run this command again after restarting Affinity");
-    expect(r.stdout).toContain(helpBlock([HOME]));
+    expect(r.stdout).toContain(helpBlock([HOME, ...TIP]));
     expect(r.stdout).not.toContain("doc open");
   });
 
@@ -113,6 +124,7 @@ describe("run when Affinity quits", () => {
     const r = await runCommand(make(dropping("RUN_MARK")), [p, "--allow-generative"]);
     expect(r.code).toBe(1);
     expect(r.stdout).toContain("todo: not run again automatically (the script calls generative AI); check the provenance log first");
+    expect(r.stdout).toContain(helpBlock([HOME, ...TIP]));
   });
 });
 
@@ -126,6 +138,7 @@ describe("run when the connection is lost but Affinity did not quit", () => {
     const r = await exec(dropping(mark, "works"), full());
     expect(r.code).toBe(1);
     expect(r.stdout).toBe(today("listed", ""));
+    expect(r.stdout).not.toContain("--relaunch   #");
   });
 
   it("a reconnect that stays silent is not a quit", async () => {

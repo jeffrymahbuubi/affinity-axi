@@ -8,9 +8,7 @@ import { describe, expect, it } from "vitest";
 import { scanForAi, scanForBlocking } from "../src/affinity/guard.js";
 import { HELPERS_SOURCE } from "../src/affinity/helpers.js";
 import { PATTERN_INDEX, PATTERN_INTERNAL, PATTERN_SOURCE } from "../src/affinity/helpers-pattern.js";
-
-type Fn = (...a: any[]) => any;
-type Rec = Record<string, any>;
+import { at, BOX, drawer, rig, type Rec, Tf } from "./helpers/pattern-rig.js";
 
 // --- source hygiene ---------------------------------------------------------
 
@@ -55,117 +53,14 @@ describe("PATTERN_SOURCE", () => {
     expect(PATTERN_SOURCE).toMatch(/axiRect\(doc, \{[^}]*frame: true/);
   });
   it("uses createMoveNodes with NodeMoveType.Inside and never bitmap fills or generative calls", () => {
-    expect(PATTERN_SOURCE).toContain("createMoveNodes(");
+    expect(PATTERN_SOURCE.split("createMoveNodes(").length - 1).toBe(1);
+    expect(PATTERN_SOURCE).toContain("Selection.create(doc,");
+    expect(PATTERN_SOURCE.split("createCompoundCommand(").length - 1).toBe(1);
+    expect(PATTERN_SOURCE).not.toMatch(/userDescription\s*=/);
     expect(PATTERN_SOURCE).toContain("NodeMoveType.Inside");
     expect(PATTERN_SOURCE).not.toMatch(/BitmapFill|generat/i);
   });
 });
-
-// --- fakes ------------------------------------------------------------------
-
-const STUBS = String.raw`
-function axiRect(doc, o) {
-  const n = rec.node('frame');
-  n.pictureFrameEnabled = !!o.frame;
-  n.rectOpts = o;
-  if (o.name !== undefined) { n.userDescription = o.name; }
-  rec.rects.push(n);
-  doc.selection.nodes.first = n;
-  return n;
-}
-function axiNodesOf(doc, refs, who) {
-  rec.refs.push(refs);
-  return refs.map(function (r) { return typeof r === 'string' ? rec.named[r] : r; });
-}
-`;
-
-/** A 2x3 affine matrix in the Transform shape the SDK uses: multiply(o) applies o first. */
-class Tf {
-  constructor(public a = 1, public b = 0, public c = 0, public d = 1, public e = 0, public f = 0) {}
-  static createIdentity() { return new Tf(); }
-  static createTranslate(x: number, y: number) { return new Tf(1, 0, 0, 1, x, y); }
-  static createScale(x: number, y: number) { return new Tf(x, 0, 0, y, 0, 0); }
-  static createRotate(r: number) { return new Tf(Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0); }
-  multiply(o: Tf) {
-    return new Tf(
-      this.a * o.a + this.c * o.b, this.b * o.a + this.d * o.b,
-      this.a * o.c + this.c * o.d, this.b * o.c + this.d * o.d,
-      this.a * o.e + this.c * o.f + this.e, this.b * o.e + this.d * o.f + this.f,
-    );
-  }
-  applyToPoint(p: { x: number; y: number }) { return { x: this.a * p.x + this.c * p.y + this.e, y: this.b * p.x + this.d * p.y + this.f }; }
-}
-const at = (t: Tf | null, x: number, y: number) => {
-  const p = (t ?? Tf.createIdentity()).applyToPoint({ x, y });
-  return { x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6 };
-};
-
-function rig(opts: { failMove?: boolean } = {}) {
-  const log: Rec[] = [];
-  const requires: string[] = [];
-  const dups: Rec[] = [];
-  const applied: Rec[] = [];
-  const rec: Rec = { rects: [], refs: [], named: {} };
-  class FakeNode {
-    isNode = true;
-    userDescription = "";
-    pictureFrameEnabled = false;
-    children: FakeNode[] = [];
-    rectOpts: Rec | undefined;
-    xf: Tf | null = null;
-    source: FakeNode | null = null;
-    constructor(public tag: string) {}
-    get selfSelection() { return { node: this }; }
-    duplicate(xf: Tf) {
-      const c = new FakeNode(this.tag + "-copy");
-      c.xf = xf;
-      c.source = this;
-      dups.push(c);
-      return c;
-    }
-    isSameNode(o: FakeNode) { return o === this; }
-  }
-  rec.node = (tag: string) => new FakeNode(tag);
-  const modules: Record<string, Rec> = {
-    "/geometry.js": { Transform: Tf },
-    "/commands.js": {
-      NodeMoveType: { Inside: "Inside", After: "After" },
-      NodeChildType: { Main: "Main" },
-      DocumentCommand: { createMoveNodes: (sel: Rec, frame: FakeNode, move: string, child: string) => ({ sel, frame, move, child }) },
-    },
-  };
-  const doc: Rec = {
-    selection: { nodes: { first: null as Rec | null } },
-    executeCommand(cmd: Rec) {
-      log.push({ kind: "move", move: cmd.move, child: cmd.child, node: cmd.sel.node, frame: cmd.frame });
-      if (!opts.failMove) cmd.frame.children.push(cmd.sel.node);
-    },
-    applyTransform(xf: Tf, node: Rec) { applied.push({ xf, node }); },
-  };
-  const body = `${STUBS}\n${PATTERN_SOURCE}\nreturn { axiPattern, axiPatternSeam, axiCellTransform };`;
-  const req = (id: string) => { requires.push(id); if (!modules[id]) throw new Error("SDK not available in tests: " + id); return modules[id]; };
-  const h = new Function("require", "rec", body)(req, rec) as Record<string, Fn>;
-  return { h, doc, rec, log, requires, dups, applied, modules };
-}
-
-/** A draw callback that records its cells and makes one node per call. */
-function drawer(r: ReturnType<typeof rig>, perCell = 1) {
-  const cells: Rec[] = [];
-  const nodes: Rec[] = [];
-  const draw = (d: Rec, c: Rec) => {
-    cells.push(c);
-    const made = Array.from({ length: perCell }, (_, k) => {
-      const n = r.rec.node(`draw-${c.i}-${c.j}-${k}`);
-      nodes.push(n);
-      return n;
-    });
-    d.selection.nodes.first = made[made.length - 1];
-    return perCell === 1 ? made[0] : made;
-  };
-  return { draw, cells, nodes };
-}
-
-const BOX = { x: 0, y: 0, w: 1080, h: 1080, tile: { w: 180, h: 180 } };
 
 // --- axiPattern validation ----------------------------------------------------
 
@@ -256,14 +151,33 @@ describe("axiPattern with draw", () => {
     expect(frame.rectOpts).toMatchObject({ x: 0, y: 0, w: 1080, h: 1080, fill: "#F2F5F9", frame: true, name: "pat-frame" });
     expect(r.rec.rects).toEqual([frame]);
     expect(frame.children).toHaveLength(49);
-    expect(r.log).toHaveLength(49);
-    for (const m of r.log) {
-      expect(m.move).toBe("Inside");
-      expect(m.child).toBe("Main");
-      expect(m.frame).toBe(frame);
-    }
+    expect(r.log.map((c) => c.kind)).toEqual(["move", "name"]);
+    expect(r.log[1]!.nodes).toEqual(d.nodes);
+    const m = r.log[0]!;
+    expect(m).toMatchObject({ move: "Inside", child: "Main" });
+    expect(m.frame).toBe(frame);
+    expect(m.doc).toBe(r.doc); // Selection.create got the document and an array
+    expect(Array.isArray(m.nodes)).toBe(true);
+    expect(m.nodes).toEqual(d.nodes);
     expect(out.nodes.cells).toEqual(d.nodes);
     expect(r.doc.selection).toBe(frame);
+  });
+  it("moves several nodes per cell with one command, in cell order", () => {
+    const r = rig();
+    const d = drawer(r, 2);
+    const out = r.h.axiPattern!(r.doc, { ...BOX, name: "pat", draw: d.draw });
+    expect(r.log.map((c) => c.kind)).toEqual(["move", "name"]);
+    expect(r.log[0]!.nodes).toEqual(d.nodes);
+    expect(r.log[1]!.nodes).toEqual(d.nodes);
+    expect(r.log[1]!.names.slice(0, 4)).toEqual(["pat-cell-0-0-0", "pat-cell-0-0-1", "pat-cell-1-0-0", "pat-cell-1-0-1"]);
+    expect(r.log[0]!.nodes).toHaveLength(98);
+    expect(out.nodes.frame.children).toHaveLength(98);
+    expect(out.nodes.cells[97].userDescription).toBe("pat-cell-6-6-1");
+  });
+  it("throws when the command leaves one cell out of the frame", () => {
+    const r = rig({ dropLast: true });
+    expect(() => r.h.axiPattern!(r.doc, { ...BOX, draw: drawer(r).draw })).toThrow(/cannot move a cell into the frame on this Affinity build; pass clip:false/);
+    expect(r.log).toHaveLength(1);
   });
   it("names the frame and cells <name>-frame and <name>-cell-<i>-<j>, with -<k> for several nodes", () => {
     const r = rig();
@@ -277,6 +191,14 @@ describe("axiPattern with draw", () => {
     const out2 = r2.h.axiPattern!(r2.doc, { ...BOX, name: "pat", draw: d2.draw });
     expect(out2.nodes.cells).toHaveLength(98);
     expect(out2.nodes.cells.slice(0, 2).map((n: Rec) => n.userDescription)).toEqual(["pat-cell-0-0-0", "pat-cell-0-0-1"]);
+  });
+  it("clip:false with a name runs one naming command and no move", () => {
+    const r = rig();
+    const d = drawer(r);
+    const out = r.h.axiPattern!(r.doc, { ...BOX, clip: false, name: "pat", draw: d.draw });
+    expect(r.log.map((c) => c.kind)).toEqual(["name"]);
+    expect(r.log[0]!.nodes).toEqual(d.nodes);
+    expect(out.nodes.cells[48].userDescription).toBe("pat-cell-6-6");
   });
   it("takes the selected node when draw returns nothing, and throws when there is none", () => {
     const r = rig();
@@ -293,6 +215,8 @@ describe("axiPattern with draw", () => {
     expect(out.nodes.frame).toBeNull();
     expect(r.rec.rects).toEqual([]);
     expect(r.log).toEqual([]);
+    expect(r.requires).not.toContain("/commands.js"); // no name either
+    expect(r.requires).not.toContain("/selections.js");
     expect(out.nodes.cells).toHaveLength(49);
     expect(r.doc.selection.nodes.first).not.toBeNull();
   });
@@ -343,8 +267,10 @@ describe("axiPattern with motif", () => {
     const m = r.rec.node("motif");
     const out = r.h.axiPattern!(r.doc, { ...BOX, motif: m });
     expect(out.nodes.frame.children).toHaveLength(49);
-    expect(r.log[0]!.node).toBe(m);
-    expect(r.log.every((x) => x.move === "Inside" && x.child === "Main")).toBe(true);
+    expect(r.log).toHaveLength(1);
+    expect(r.log[0]!.nodes).toHaveLength(49);
+    expect(r.log[0]!.nodes[0]).toBe(m);
+    expect(r.log[0]).toMatchObject({ move: "Inside", child: "Main" });
   });
   it("offsets odd rows by half a tile under offset 'half'", () => {
     const r = rig();
@@ -383,6 +309,13 @@ describe("axiPattern with motif", () => {
     const m = single.rec.node("m");
     single.h.axiPattern!(single.doc, { ...BOX, motif: m });
     expect(single.rec.refs[0]).toEqual([m]);
+  });
+  it("runs no command for an empty motif list, named or not", () => {
+    const r = rig();
+    const out = r.h.axiPattern!(r.doc, { ...BOX, motif: [], name: "pat" });
+    expect(r.log).toEqual([]);
+    expect(out.nodes.cells).toEqual([]);
+    expect(r.doc.selection).toBe(out.nodes.frame);
   });
   it("throws a named error and stops when a copy cannot be moved into the frame", () => {
     const r = rig({ failMove: true });

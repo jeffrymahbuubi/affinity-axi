@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Parsed } from "../src/cli/args.js";
 import {
   HOME_AFTER_QUIT, RELAUNCH_FLAG, SETTLE_DEFAULT_MS, SETTLE_ENV, SETTLE_FLAG,
-  closeQuitLine, isQuit, probeQuit, settleMs, wantsRelaunch, type QuitStep,
+  closeQuitLine, isQuit, probeQuit, relaunchHelp, settleMs, wantsRelaunch, type QuitStep,
 } from "../src/commands/close-guard.js";
 import { LEFT_OPEN_TIMING } from "../src/commands/left-open.js";
 import { ConnectError, type AffinityClient, type ConnectFn, type ConnectStage } from "../src/mcp/types.js";
@@ -84,6 +84,22 @@ describe("wantsRelaunch", () => {
     const err = thrown(() => wantsRelaunch(parsed({ relaunch: true }), "linux"));
     expect(err.message).toBe("--relaunch works on macOS and Windows only");
     expect(err.suggestion).toBe("restart Affinity by hand");
+  });
+});
+
+describe("relaunchHelp", () => {
+  const tail = "   # next time: starts Affinity again after a quit or crash and continues";
+
+  it.each(["darwin", "win32"] as const)("names --relaunch for each command on %s", (platform) => {
+    expect(relaunchHelp("run", false, platform)).toBe(`affinity-axi run <file.js> --relaunch${tail}`);
+    expect(relaunchHelp("doc close", false, platform)).toBe(`affinity-axi doc close <doc> --relaunch${tail}`);
+    expect(relaunchHelp("doc close --mine", false, platform)).toBe(`affinity-axi doc close --mine --relaunch${tail}`);
+  });
+
+  it.each(["run", "doc close", "doc close --mine"] as const)("is nothing for %s on linux or when the flag was given", (command) => {
+    expect(relaunchHelp(command, false, "linux")).toBeUndefined();
+    expect(relaunchHelp(command, true, "darwin")).toBeUndefined();
+    expect(relaunchHelp(command, true, "win32")).toBeUndefined();
   });
 });
 

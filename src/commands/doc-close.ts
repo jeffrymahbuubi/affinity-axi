@@ -13,7 +13,7 @@ import { helpBlock } from "../output/suggest.js";
 import { emitKV, emitList, print } from "../output/toon.js";
 import type { AffinityClient, ConnectFn, DocInfo } from "../mcp/types.js";
 import { isStreamLost, realSleep } from "./batch-resume.js";
-import { HOME_AFTER_QUIT, closeQuitLine, probeQuit, settleMs, wantsRelaunch, type CloseDeps } from "./close-guard.js";
+import { HOME_AFTER_QUIT, closeQuitLine, probeQuit, relaunchHelp, settleMs, wantsRelaunch, type CloseDeps, type RelaunchCommand } from "./close-guard.js";
 import { DOC_CLOSE, resolveDoc, runDocScript, urlFlag } from "./doc.js";
 import { callJson } from "./run.js";
 
@@ -101,20 +101,26 @@ async function closeOne(client: AffinityClient, ref: string, c: Ctx): Promise<nu
   return 0;
 }
 
+/** The help block of a quit that stays unhealed; without --relaunch its last line names the flag. */
+function quitHelp(command: RelaunchCommand, c: Ctx): string {
+  const tip = relaunchHelp(command, c.relaunch);
+  return helpBlock([HOME_AFTER_QUIT, ...(tip !== undefined ? [tip] : [])]);
+}
+
 /** The report after a quit that stays unhealed: the document went with Affinity. */
-function printGone(lines: string[], uuid: string): number {
+function printGone(c: Ctx, lines: string[], uuid: string): number {
   const done = `done: document ${uuid} had no unsaved changes; it is gone with Affinity, nothing to redo`;
-  print([...lines, done, helpBlock([HOME_AFTER_QUIT])].join("\n"));
+  print([...lines, done, quitHelp("doc close", c)].join("\n"));
   return 1;
 }
 
 async function quitOne(c: Ctx, doc: DocInfo, message: string): Promise<number> {
   const id8 = doc.uuid.slice(0, 8);
   const lines = [closeQuitLine("close", message, id8)];
-  if (!c.relaunch) return printGone(lines, doc.uuid);
+  if (!c.relaunch) return printGone(c, lines, doc.uuid);
   const restarted = await relaunchAffinity(c.connect, c.url, c.deps.relaunch);
   lines.push(relaunchLine(restarted));
-  if (!restarted.ok) return printGone(lines, doc.uuid);
+  if (!restarted.ok) return printGone(c, lines, doc.uuid);
 
   let client: AffinityClient | undefined;
   try {
@@ -124,7 +130,7 @@ async function quitOne(c: Ctx, doc: DocInfo, message: string): Promise<number> {
       listing = await listDocs(client);
     } catch (err) {
       lines.push(listFailed(err));
-      return printGone(lines, doc.uuid);
+      return printGone(c, lines, doc.uuid);
     }
     const key = doc.uuid.toUpperCase();
     const open = listing.documents.map((d) => d.uuid);
@@ -137,7 +143,7 @@ async function quitOne(c: Ctx, doc: DocInfo, message: string): Promise<number> {
       } catch (err) {
         if (isDrop(err) && (await probe(c))) {
           lines.push(closeQuitLine("close", err.message, id8), NOT_REPEATED);
-          return printGone(lines, doc.uuid);
+          return printGone(c, lines, doc.uuid);
         }
         print(lines.join("\n"));
         throw err;
@@ -276,7 +282,7 @@ async function closeMine(client: AffinityClient, c: Ctx): Promise<number> {
   markQuit(t, drop);
   const lines = [closeQuitLine("close", drop.error.message, shortId(drop.rest[0]!))];
   const unhealed = (): number => {
-    report([...lines, helpBlock([HOME_AFTER_QUIT])]);
+    report([...lines, quitHelp("doc close --mine", c)]);
     return 1;
   };
   if (!c.relaunch) return unhealed();

@@ -37,6 +37,9 @@ describe("axiFitText parameter validation", () => {
     ["zero maxLines", { maxLines: 0 }, /maxLines must be a whole number/],
     ["leading too small", { leading: 0.5 }, /leading must be 0.8..3/],
     ["leading too big", { leading: 4 }, /leading must be 0.8..3/],
+    ["negative paraSpacing", { paraSpacing: -1 }, /axiFitText: paraSpacing must be/],
+    ["string paraSpacing", { paraSpacing: "12" }, /axiFitText: paraSpacing must be/],
+    ["NaN paraSpacing", { paraSpacing: NaN }, /axiFitText: paraSpacing must be/],
   ];
   for (const [label, patch, re] of bad) {
     it(`rejects ${label} before touching the document`, () => {
@@ -105,6 +108,60 @@ describe("axiFitText search", () => {
     const r = fake.axiFitText(doc, { ...base, size: 80, minSize: 8, name: "headline" });
     expect(r.node.o.name).toBe("headline");
     expect(r.node.o.h).toBe(200);
+  });
+});
+
+describe("axiFitText line breaks and paraSpacing", () => {
+  /** Each paragraph wraps on its own; paraSpacing is added between paragraphs. */
+  const fake = load(`
+    var made = [];
+    axiParagraph = function (doc, o) {
+      const per = Math.max(1, Math.floor(o.w / (o.size * 0.5)));
+      const paras = o.text.split(String.fromCharCode(10));
+      while (paras.length > 1 && paras[paras.length - 1] === '') { paras.pop(); }
+      const lines = paras.reduce(function (n, p) { return n + Math.max(1, Math.ceil(p.length / per)); }, 0);
+      made.push(o);
+      return { o: o, userDescription: '', getExactSpreadVisibleBox: function () {
+        return { x: o.x, y: o.y, width: Math.min(o.w, 100), height: (lines - 1) * o.size * o.lead + 0.85 * o.size + o.paraSpacing * (paras.length - 1) };
+      } };
+    };
+    axiFitText.made = made;
+  `);
+  const doc = { deleteSelection() {} };
+  const lf = String.fromCharCode(10);
+  const text = ["one", "two", "three", "four"].join(lf);
+  const base = { x: 0, y: 0, w: 300, h: 500, text, font: "F", size: 20, leading: 1.3 };
+
+  it("counts four lines at any paraSpacing, and a trailing line feed changes nothing", () => {
+    for (const paraSpacing of [undefined, 12, 20]) {
+      expect(fake.axiFitText(doc, { ...base, paraSpacing })).toMatchObject({ lines: 4, overflow: false, size: 20 });
+      expect(fake.axiFitText(doc, { ...base, paraSpacing, text: text + lf })).toMatchObject({ lines: 4 });
+    }
+  });
+
+  it("fits maxLines 4 at full size with paraSpacing 20", () => {
+    expect(fake.axiFitText(doc, { ...base, maxLines: 4, paraSpacing: 20 })).toMatchObject({ size: 20, lines: 4, overflow: false });
+  });
+
+  it("passes paraSpacing to axiParagraph, 0 by default", () => {
+    expect(fake.axiFitText(doc, base).node.o.paraSpacing).toBe(0);
+    expect(fake.axiFitText(doc, { ...base, paraSpacing: 7.5 }).node.o.paraSpacing).toBe(7.5);
+  });
+
+  it("shrinks a box that fits at 0 but not at 20 (fits uses the full height)", () => {
+    const h0 = 3 * 20 * 1.3 + 0.85 * 20;
+    expect(fake.axiFitText(doc, { ...base, h: h0 }).size).toBe(20);
+    const r = fake.axiFitText(doc, { ...base, h: h0, paraSpacing: 20, minSize: 5 });
+    expect(r.size).toBeLessThan(20);
+    expect(r).toMatchObject({ lines: 4, overflow: false });
+  });
+
+  it("documents paraSpacing in both index rows", () => {
+    for (const n of ["axiParagraph", "axiFitText"]) {
+      const row = HELPER_INDEX.find((r) => r.name === n)!;
+      expect(row.signature).toMatch(/paraSpacing/);
+      expect(row.summary).toMatch(/paraSpacing/);
+    }
   });
 });
 

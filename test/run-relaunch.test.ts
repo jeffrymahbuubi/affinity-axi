@@ -59,8 +59,12 @@ const restart = () => fakeRelaunch(() => void (down = false));
 const af = (): string => join(rig.desktop, "a.af");
 const full = (): string[] => ["--save", af(), "--export", "PNG", "--out", join(rig.desktop, "a.png"), "--close"];
 const sent = (mark: string): number => rig.scripts().filter((s) => s.includes(mark)).length;
-const exec = (connect: ConnectFn, relaunch: ReturnType<typeof fakeRelaunch>, args: string[], body = "/* RUN_MARK */\n") =>
-  runCommand(make(connect, { relaunch }), [rig.write("s.js", body), ...args, "--relaunch"]);
+/** Runs with --relaunch; no output of such a run may name the flag as help. */
+const exec = async (connect: ConnectFn, relaunch: ReturnType<typeof fakeRelaunch>, args: string[], body = "/* RUN_MARK */\n") => {
+  const r = await runCommand(make(connect, { relaunch }), [rig.write("s.js", body), ...args, "--relaunch"]);
+  expect(r.stdout).not.toContain("--relaunch   #");
+  return r;
+};
 
 describe.skipIf(process.platform !== "win32" && process.platform !== "darwin")("run --relaunch", () => {
   it("a quit in the close is healed: exit 0, nothing is run again", async () => {

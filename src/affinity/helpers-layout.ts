@@ -17,7 +17,7 @@ export const LAYOUT_INDEX: readonly HelperInfo[] = [
   { name: "axiArtboards", signature: "axiArtboards(doc, specs, {gap})", summary: "add artboards [{name,w,h,fill} or {platform,name?,fill?}] in a row from 0,0 (or after the existing ones), top-aligned, gap px apart (default 100); returns [{name,x,y,w,h}]" },
   { name: "axiOn", signature: "axiOn(doc, name)", summary: "select the artboard so new nodes land inside it, and return its origin {name,x,y,w,h}; coordinates stay in the spread, so draw at origin.x + dx" },
   { name: "axiSafeZone", signature: "axiSafeZone(doc, artboardName, platformKey, {overlay})", summary: "add guides at the platform's safe-area insets on that artboard (story: 250 px top, 340 px bottom); guides show in the editor only; overlay:true also draws locked translucent red bands named axi-safe-zone so a render shows them (delete before export); returns [{horizontal,pos}], empty when the platform has no safe area" },
-  { name: "axiFitText", signature: "axiFitText(doc, {x,y,w,h,text,font,size,minSize,maxLines,colour,align,valign,leading,spacing,name})", summary: "wrapped text in the box x,y,w,h, shrunk from size toward minSize until it fits the box and maxLines; valign t|m|b (default t) moves the frame so the visible text (ink box) sits at the top, middle or bottom of the box, and a later text change re-flows from the frame top; name sets the node's userDescription; returns {size,lines,overflow,node}, plus ink {x,y,w,h} and dy with valign m or b; overflow true means even minSize does not fit" },
+  { name: "axiFitText", signature: "axiFitText(doc, {x,y,w,h,text,font,size,minSize,maxLines,colour,align,valign,leading,paraSpacing,spacing,name})", summary: "wrapped text in the box x,y,w,h, shrunk from size toward minSize until it fits the box and maxLines; valign t|m|b (default t) moves the frame so the visible text (ink box) sits at the top, middle or bottom of the box, and a later text change re-flows from the frame top; name sets the node's userDescription; returns {size,lines,overflow,node}, plus ink {x,y,w,h} and dy with valign m or b; overflow true means even minSize does not fit; line breaks in text are kept, with paraSpacing px (default 0) after each paragraph (12 restores the look up to 0.7.3)" },
   { name: "axiShrinkText", signature: "axiShrinkText(doc, ref, {w,h,minSize})", summary: "shrink an existing text node (ref as axiFind) until its box is <= w by h (a frame text node must also have a spread visible box, the one inspect reports, no taller than h plus max(4, 5% of h); that box's width is ignored), bisecting in 0.5 px steps from its current size down to minSize (default half the size, at least 8); returns {from,size,fits}; from === size when it already fit, fits false means even minSize does not fit (the node is left at minSize)" },
 ];
 
@@ -158,7 +158,8 @@ function axiSafeZone(doc, artboardName, platformKey, o) {
 // colour, align (l c r j) and spacing as axiParagraph. valign t|m|b (default t) is
 // applied once, after the final frame is placed. Returns {size, lines,
 // overflow, node}; overflow is true when even minSize does not fit (the text is
-// then placed at minSize anyway).
+// then placed at minSize anyway). paraSpacing (px, default 0) as axiParagraph; the
+// line count leaves out the space after each line break (not the trailing ones).
 function axiFitText(doc, o) {
   if (!o || typeof o.text !== 'string' || o.text === '') { throw new Error('axiFitText: text is required'); }
   if (typeof o.font !== 'string' || o.font === '') { throw new Error('axiFitText: font (a postscriptName) is required'); }
@@ -171,14 +172,19 @@ function axiFitText(doc, o) {
   const lead = o.leading === undefined ? 1.2 : o.leading;
   if (!(lead >= 0.8 && lead <= 3)) { throw new Error('axiFitText: leading must be 0.8..3 (relative to the text height)'); }
   if (o.valign !== undefined && o.valign !== 't' && o.valign !== 'm' && o.valign !== 'b') { throw new Error('axiFitText: valign must be t, m or b'); }
+  if (o.paraSpacing !== undefined && !(typeof o.paraSpacing === 'number' && isFinite(o.paraSpacing) && o.paraSpacing >= 0)) { throw new Error('axiFitText: paraSpacing must be a number >= 0 (px)'); }
+  const ps = o.paraSpacing === undefined ? 0 : o.paraSpacing;
+  let end = o.text.length;
+  while (end > 0 && o.text.charCodeAt(end - 1) === 10) { end -= 1; }
+  const breaks = o.text.slice(0, end).split(String.fromCharCode(10)).length - 1;
   const place = function (size, h, name) {
-    return axiParagraph(doc, { x: o.x, y: o.y, w: o.w, h: h, text: o.text, font: o.font, size: size, colour: o.colour, lead: lead, spacing: o.spacing, align: o.align, name: name });
+    return axiParagraph(doc, { x: o.x, y: o.y, w: o.w, h: h, text: o.text, font: o.font, size: size, colour: o.colour, lead: lead, paraSpacing: ps, spacing: o.spacing, align: o.align, name: name });
   };
   const measure = function (size) {
     const p = place(size, 20000);
     const b = p.getExactSpreadVisibleBox(false, true);
     doc.deleteSelection();
-    const lines = Math.max(1, Math.round((b.height - 0.85 * size) / (lead * size)) + 1);
+    const lines = Math.max(1, Math.round((b.height - ps * breaks - 0.85 * size) / (lead * size)) + 1);
     return { h: b.height, w: b.width, lines: lines, fits: b.height <= o.h + 0.5 && b.width <= o.w + 0.5 && lines <= (o.maxLines || Infinity) };
   };
   let size = o.size;
